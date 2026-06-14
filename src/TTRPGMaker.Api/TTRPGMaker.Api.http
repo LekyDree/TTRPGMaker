@@ -1,0 +1,6 @@
+@TTRPGMaker.Api_HostAddress = http://localhost:5063
+
+GET {{TTRPGMaker.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

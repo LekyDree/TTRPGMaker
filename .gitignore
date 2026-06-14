@@ -1,0 +1,48 @@
+# Build output
+bin/
+obj/
+out/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Rider / JetBrains
+.idea/
+*.sln.iml
+
+# VS Code
+.vscode/
+
+# NuGet
+*.nupkg
+*.snupkg
+.nuget/
+packages/
+
+# Test results
+[Tt]est[Rr]esult*/
+*.trx
+*.coverage
+*.coveragexml
+
+# Local environment / secrets - don't commit real connection strings or keys
+appsettings.Development.json
+appsettings.*.local.json
+*.env
+.env
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# EF Core
+*.db
+*.db-shm
+*.db-wal
+
+# Logs
+*.log
