@@ -38,21 +38,15 @@ namespace TTRPGMaker.Data.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
-                    b.Property<bool>("IsPublished")
-                        .HasColumnType("boolean");
-
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<Guid>("OwnerId")
+                    b.Property<Guid?>("OwnerId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("PackageId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid?>("SourceId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
@@ -66,9 +60,22 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasIndex("PackageId");
 
-                    b.HasIndex("SourceId");
-
                     b.ToTable("AbilityDefinitions");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.AbilityDefinitionTag", b =>
+                {
+                    b.Property<Guid>("AbilityDefinitionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TagId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("AbilityDefinitionId", "TagId");
+
+                    b.HasIndex("TagId");
+
+                    b.ToTable("AbilityDefinitionTags");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AbilityInstance", b =>
@@ -108,6 +115,89 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasIndex("SourceId");
 
                     b.ToTable("AbilityInstances");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.AbilityLike", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("PostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostingId");
+
+                    b.HasIndex("UserId", "PostingId")
+                        .IsUnique();
+
+                    b.ToTable("AbilityLikes");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.AbilityLineage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("ChildId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ParentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChildId");
+
+                    b.HasIndex("ParentId");
+
+                    b.ToTable("AbilityLineages");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.AbilityPosting", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("PostedAbilityId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PublisherId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostedAbilityId")
+                        .IsUnique();
+
+                    b.HasIndex("PublisherId");
+
+                    b.ToTable("AbilityPostings");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AttributeDefinition", b =>
@@ -236,7 +326,7 @@ namespace TTRPGMaker.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<Guid>("OwnerId")
+                    b.Property<Guid?>("OwnerId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("PackageId")
@@ -281,6 +371,89 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasIndex("CharacterId");
 
                     b.ToTable("CharacterCategories");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.CharacterLike", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("PostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostingId");
+
+                    b.HasIndex("UserId", "PostingId")
+                        .IsUnique();
+
+                    b.ToTable("CharacterLikes");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.CharacterLineage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("ChildId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ParentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChildId");
+
+                    b.HasIndex("ParentId");
+
+                    b.ToTable("CharacterLineages");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.CharacterPosting", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("PostedCharacterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PublisherId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostedCharacterId")
+                        .IsUnique();
+
+                    b.HasIndex("PublisherId");
+
+                    b.ToTable("CharacterPostings");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.CharacterShare", b =>
@@ -461,15 +634,12 @@ namespace TTRPGMaker.Data.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
-                    b.Property<bool>("IsPublished")
-                        .HasColumnType("boolean");
-
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<Guid>("OwnerId")
+                    b.Property<Guid?>("OwnerId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
@@ -482,6 +652,109 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasIndex("OwnerId");
 
                     b.ToTable("Packages");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PackageLike", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("PostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostingId");
+
+                    b.HasIndex("UserId", "PostingId")
+                        .IsUnique();
+
+                    b.ToTable("PackageLikes");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PackageLineage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("ChildId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ParentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChildId");
+
+                    b.HasIndex("ParentId");
+
+                    b.ToTable("PackageLineages");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PackagePosting", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("PostedPackageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PublisherId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostedPackageId")
+                        .IsUnique();
+
+                    b.HasIndex("PublisherId");
+
+                    b.ToTable("PackagePostings");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.Tag", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("Tags");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.User", b =>
@@ -526,24 +799,35 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.User", "Owner")
                         .WithMany("AbilityDefinitions")
                         .HasForeignKey("OwnerId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.HasOne("TTRPGMaker.Domain.Package", "Package")
                         .WithMany("AbilityDefinitions")
                         .HasForeignKey("PackageId")
-                        .OnDelete(DeleteBehavior.SetNull);
-
-                    b.HasOne("TTRPGMaker.Domain.AbilityDefinition", "Source")
-                        .WithMany("Copies")
-                        .HasForeignKey("SourceId")
-                        .OnDelete(DeleteBehavior.SetNull);
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("Owner");
 
                     b.Navigation("Package");
+                });
 
-                    b.Navigation("Source");
+            modelBuilder.Entity("TTRPGMaker.Domain.AbilityDefinitionTag", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.AbilityDefinition", "AbilityDefinition")
+                        .WithMany("Tags")
+                        .HasForeignKey("AbilityDefinitionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.Tag", "Tag")
+                        .WithMany()
+                        .HasForeignKey("TagId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("AbilityDefinition");
+
+                    b.Navigation("Tag");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AbilityInstance", b =>
@@ -557,11 +841,48 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.AbilityDefinition", "Source")
                         .WithMany()
                         .HasForeignKey("SourceId")
-                        .OnDelete(DeleteBehavior.SetNull);
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Category");
 
                     b.Navigation("Source");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.AbilityLike", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.AbilityPosting", "Posting")
+                        .WithMany("Likes")
+                        .HasForeignKey("PostingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany("AbilityLikes")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Posting");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.AbilityPosting", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.AbilityDefinition", "PostedAbility")
+                        .WithOne("Posting")
+                        .HasForeignKey("TTRPGMaker.Domain.AbilityPosting", "PostedAbilityId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "Publisher")
+                        .WithMany("AbilityPostings")
+                        .HasForeignKey("PublisherId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("PostedAbility");
+
+                    b.Navigation("Publisher");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AttributeDefinition", b =>
@@ -615,8 +936,7 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.User", "Owner")
                         .WithMany("Characters")
                         .HasForeignKey("OwnerId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.HasOne("TTRPGMaker.Domain.Package", "Package")
                         .WithMany("Characters")
@@ -640,6 +960,43 @@ namespace TTRPGMaker.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Character");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.CharacterLike", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.CharacterPosting", "Posting")
+                        .WithMany("Likes")
+                        .HasForeignKey("PostingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany("CharacterLikes")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Posting");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.CharacterPosting", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.Character", "PostedCharacter")
+                        .WithOne("Posting")
+                        .HasForeignKey("TTRPGMaker.Domain.CharacterPosting", "PostedCharacterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "Publisher")
+                        .WithMany("CharacterPostings")
+                        .HasForeignKey("PublisherId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("PostedCharacter");
+
+                    b.Navigation("Publisher");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.CharacterShare", b =>
@@ -729,22 +1086,65 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.User", "Owner")
                         .WithMany("Packages")
                         .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("Owner");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PackageLike", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.PackagePosting", "Posting")
+                        .WithMany("Likes")
+                        .HasForeignKey("PostingId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
-                    b.Navigation("Owner");
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany("PackageLikes")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Posting");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PackagePosting", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.Package", "PostedPackage")
+                        .WithOne("Posting")
+                        .HasForeignKey("TTRPGMaker.Domain.PackagePosting", "PostedPackageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "Publisher")
+                        .WithMany("PackagePostings")
+                        .HasForeignKey("PublisherId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("PostedPackage");
+
+                    b.Navigation("Publisher");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AbilityDefinition", b =>
                 {
                     b.Navigation("Attributes");
 
-                    b.Navigation("Copies");
+                    b.Navigation("Posting");
+
+                    b.Navigation("Tags");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AbilityInstance", b =>
                 {
                     b.Navigation("Attributes");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.AbilityPosting", b =>
+                {
+                    b.Navigation("Likes");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AttributeDefinition", b =>
@@ -765,12 +1165,19 @@ namespace TTRPGMaker.Data.Migrations
                 {
                     b.Navigation("Categories");
 
+                    b.Navigation("Posting");
+
                     b.Navigation("Shares");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.CharacterCategory", b =>
                 {
                     b.Navigation("Abilities");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.CharacterPosting", b =>
+                {
+                    b.Navigation("Likes");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.DefaultCharacter", b =>
@@ -790,15 +1197,34 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("Characters");
 
                     b.Navigation("DefaultCharacters");
+
+                    b.Navigation("Posting");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PackagePosting", b =>
+                {
+                    b.Navigation("Likes");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.User", b =>
                 {
                     b.Navigation("AbilityDefinitions");
 
+                    b.Navigation("AbilityLikes");
+
+                    b.Navigation("AbilityPostings");
+
+                    b.Navigation("CharacterLikes");
+
+                    b.Navigation("CharacterPostings");
+
                     b.Navigation("CharacterShares");
 
                     b.Navigation("Characters");
+
+                    b.Navigation("PackageLikes");
+
+                    b.Navigation("PackagePostings");
 
                     b.Navigation("Packages");
                 });

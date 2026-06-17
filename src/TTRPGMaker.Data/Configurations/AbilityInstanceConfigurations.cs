@@ -23,13 +23,17 @@ public class AbilityInstanceConfiguration : IEntityTypeConfiguration<AbilityInst
             .HasForeignKey(a => a.CategoryId)
             .OnDelete(DeleteBehavior.Cascade);
 
-        // Soft reference to the definition this was copied from - if the
-        // definition is deleted, the instance keeps working, it just loses
-        // the "update available" link.
+        // Soft reference to the definition this was copied from - but
+        // unlike most soft references in this schema, this one blocks
+        // deletion of the definition while it's still referenced (the
+        // owner has to remove the ability from every character first).
+        // This enforces "you can't delete an AbilityDefinition while you
+        // still have an instance of it on a character" at the database
+        // level.
         builder.HasOne(a => a.Source)
             .WithMany()
             .HasForeignKey(a => a.SourceId)
-            .OnDelete(DeleteBehavior.SetNull);
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }
 

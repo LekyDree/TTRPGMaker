@@ -17,10 +17,29 @@ public class PackageConfiguration : IEntityTypeConfiguration<Package>
         builder.Property(p => p.CreatedAt).HasDefaultValueSql("now()");
         builder.Property(p => p.UpdatedAt).HasDefaultValueSql("now()");
 
-        // If a user is deleted, their packages go with them.
+        // OwnerId is nullable: null means this is a frozen, ownerless copy
+        // referenced only by a PackagePosting. For rows that DO have an
+        // owner, deleting that user cascades - these are private working
+        // copies, not the published article.
         builder.HasOne(p => p.Owner)
             .WithMany(u => u.Packages)
             .HasForeignKey(p => p.OwnerId)
             .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+/// <summary>
+/// See <see cref="Configurations.AbilityLineageConfiguration"/> remarks -
+/// same reasoning, no FK constraint on ChildId/ParentId.
+/// </summary>
+public class PackageLineageConfiguration : IEntityTypeConfiguration<PackageLineage>
+{
+    public void Configure(EntityTypeBuilder<PackageLineage> builder)
+    {
+        builder.HasKey(l => l.Id);
+        builder.Property(l => l.Id).HasDefaultValueSql("gen_random_uuid()");
+
+        builder.HasIndex(l => l.ChildId);
+        builder.HasIndex(l => l.ParentId);
     }
 }

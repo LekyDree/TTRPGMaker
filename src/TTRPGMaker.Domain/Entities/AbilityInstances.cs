@@ -20,6 +20,13 @@ public class AbilityInstance
     /// Soft reference back to the definition this was copied from, if any
     /// (custom abilities created directly on a character have no source).
     /// Used to check "has this ability been updated since I copied it?".
+    ///
+    /// Unlike most soft references in this schema, deleting the source
+    /// AbilityDefinition while instances still reference it is blocked at
+    /// the database level (Restrict, not SetNull) - the owner of the
+    /// definition has to remove it from every character first. This
+    /// reflects the rule that an ability definition can't be deleted while
+    /// any character still has a live instance of it.
     /// </summary>
     public Guid? SourceId { get; set; }
     public AbilityDefinition? Source { get; set; }

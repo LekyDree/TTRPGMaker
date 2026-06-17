@@ -16,7 +16,10 @@ public class CharacterConfiguration : IEntityTypeConfiguration<Character>
         builder.Property(c => c.CreatedAt).HasDefaultValueSql("now()");
         builder.Property(c => c.UpdatedAt).HasDefaultValueSql("now()");
 
-        // If the owning user is deleted, their characters go with them.
+        // OwnerId is nullable: null means this is a frozen, ownerless copy
+        // referenced only by a CharacterPosting. For rows that DO have an
+        // owner, deleting that user cascades - these are private working
+        // copies, not the published article.
         builder.HasOne(c => c.Owner)
             .WithMany(u => u.Characters)
             .HasForeignKey(c => c.OwnerId)
@@ -79,5 +82,21 @@ public class CharacterShareConfiguration : IEntityTypeConfiguration<CharacterSha
             .WithMany(u => u.CharacterShares)
             .HasForeignKey(s => s.UserId)
             .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+/// <summary>
+/// See <see cref="AbilityLineageConfiguration"/> remarks - same reasoning,
+/// no FK constraint on ChildId/ParentId.
+/// </summary>
+public class CharacterLineageConfiguration : IEntityTypeConfiguration<CharacterLineage>
+{
+    public void Configure(EntityTypeBuilder<CharacterLineage> builder)
+    {
+        builder.HasKey(l => l.Id);
+        builder.Property(l => l.Id).HasDefaultValueSql("gen_random_uuid()");
+
+        builder.HasIndex(l => l.ChildId);
+        builder.HasIndex(l => l.ParentId);
     }
 }

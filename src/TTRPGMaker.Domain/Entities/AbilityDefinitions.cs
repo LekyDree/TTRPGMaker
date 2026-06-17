@@ -10,41 +10,33 @@ namespace TTRPGMaker.Domain;
 /// already have a copy of it (an <see cref="AbilityInstance"/>) - those
 /// are independent snapshots.
 ///
-/// An ability can exist in three places at once, reflected by the nullable
-/// FKs below:
-///   - In a user's personal library only (PackageId is null)
-///   - As part of a package's ability list (PackageId is set) - it still
-///     also shows up in the owner's personal library
-///   - As a copy of a community ability (SourceId points back to the
-///     original) - this is the "soft reference for update notifications"
-///     from our design discussion
+/// <see cref="OwnerId"/> is nullable: a row with a real owner is someone's
+/// editable library/package ability. A row with OwnerId == null is a
+/// frozen, ownerless copy that only an <see cref="AbilityPosting"/> points
+/// to - it was created at publish time and is never edited again.
+/// Publishing, copying within your own library, and downloading someone
+/// else's community ability are all the same operation under the hood:
+/// clone the row (and its attributes/enum options/tags) and record an
+/// <see cref="AbilityLineage"/> edge back to the original. There is no
+/// "IsPublished" flag - whether an ability is on the community page is
+/// entirely determined by whether an <see cref="AbilityPosting"/> exists
+/// for it.
 /// </summary>
 public class AbilityDefinition : IHasUpdatedAt
 {
     public Guid Id { get; set; }
 
-    public Guid OwnerId { get; set; }
-    public User Owner { get; set; } = null!;
+    /// <summary>Null if this is a frozen, ownerless copy referenced only by an AbilityPosting.</summary>
+    public Guid? OwnerId { get; set; }
+    public User? Owner { get; set; }
 
     /// <summary>The package this ability belongs to, if any.</summary>
     public Guid? PackageId { get; set; }
     public Package? Package { get; set; }
 
-    /// <summary>
-    /// If this ability was copied from a published community ability,
-    /// this points back to that original. Used to detect "this ability
-    /// has been updated since you copied it" - never affects this
-    /// ability's own behavior.
-    /// </summary>
-    public Guid? SourceId { get; set; }
-    public AbilityDefinition? Source { get; set; }
-
     public required string Name { get; set; }
 
     public string? Description { get; set; }
-
-    /// <summary>Whether this ability is visible on the community page.</summary>
-    public bool IsPublished { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
@@ -53,8 +45,10 @@ public class AbilityDefinition : IHasUpdatedAt
 
     public ICollection<AttributeDefinition> Attributes { get; set; } = new List<AttributeDefinition>();
 
-    /// <summary>Other abilities that were copied from this one.</summary>
-    public ICollection<AbilityDefinition> Copies { get; set; } = new List<AbilityDefinition>();
+    public ICollection<AbilityDefinitionTag> Tags { get; set; } = new List<AbilityDefinitionTag>();
+
+    /// <summary>Set if this ownerless copy is the one referenced by a community posting.</summary>
+    public AbilityPosting? Posting { get; set; }
 }
 
 /// <summary>
@@ -118,4 +112,74 @@ public class EnumOption
     public required string Value { get; set; }
 
     public int DisplayOrder { get; set; }
+}
+
+/// <summary>
+/// A searchable label that can be attached to ability definitions, e.g.
+/// "Combat", "Healing", "Size". Shared/reused across abilities - this is
+/// the lookup table side of the many-to-many relationship; see
+/// <see cref="AbilityDefinitionTag"/> for the join table.
+///
+/// Only ability *definitions* carry tags. Ability instances (the
+/// per-character snapshots) don't need their own tags - they're not
+/// searched on the community page, only definitions and postings are.
+/// </summary>
+public class Tag
+{
+    public Guid Id { get; set; }
+
+    public required string Name { get; set; }
+}
+
+/// <summary>
+/// Join table recording which <see cref="Tag"/>s are attached to which
+/// <see cref="AbilityDefinition"/>.
+/// </summary>
+public class AbilityDefinitionTag
+{
+    public Guid AbilityDefinitionId { get; set; }
+    public AbilityDefinition AbilityDefinition { get; set; } = null!;
+
+    public Guid TagId { get; set; }
+    public Tag Tag { get; set; } = null!;
+}
+
+/// <summary>
+/// One permanent edge in an ability's copy history: <see cref="ChildId"/>
+/// was created by copying <see cref="ParentId"/> (via publishing,
+/// downloading from the community page, or copying within your own
+/// library/packages - all three are the same underlying operation).
+///
+/// This table is intentionally NOT a foreign-key relationship to
+/// <see cref="AbilityDefinition"/> - <see cref="ChildId"/> and
+/// <see cref="ParentId"/> are plain, unconstrained Guid columns. This is
+/// deliberate: the whole point of this table is to be a permanent audit
+/// trail that survives deletion of either side. If we used real FKs, a
+/// delete would have to either be blocked (Restrict - but we want
+/// definitions to remain deletable) or null out the column (SetNull - but
+/// then we'd lose the id and couldn't tell "this used to point to
+/// something" from "this never had a parent").
+///
+/// To display "who has worked on this ability" for a posting, walk this
+/// table from the posted ability's id via <see cref="ParentId"/>
+/// repeatedly, and for each id encountered, look up whether an
+/// AbilityDefinition with that id still exists and still has a non-null
+/// Owner (if either is gone, show as e.g. "Deleted ability"/"Deleted
+/// user" for that link in the chain rather than failing).
+///
+/// When an AbilityDefinition is deleted, this table is deliberately left
+/// untouched by the database - no cascade, no null-out. Application code
+/// should additionally prune a row from this table once it becomes a
+/// dead leaf (it's a Child but never a Parent of anything) since at that
+/// point it serves no further purpose.
+/// </summary>
+public class AbilityLineage
+{
+    public Guid Id { get; set; }
+
+    /// <summary>The id of the AbilityDefinition that was created by copying ParentId. Not a foreign key - see class remarks.</summary>
+    public Guid ChildId { get; set; }
+
+    /// <summary>The id of the AbilityDefinition that was copied from. Not a foreign key - see class remarks.</summary>
+    public Guid ParentId { get; set; }
 }
