@@ -91,11 +91,33 @@ public class TagConfiguration : IEntityTypeConfiguration<Tag>
 
         builder.Property(t => t.Name).IsRequired().HasMaxLength(50);
 
-        // Tag names are shared/reused - "Combat" should be one row, not
-        // one per ability that uses it.
-        builder.HasIndex(t => t.Name).IsUnique();
+        // Tag names are shared/reused and meant to be case-insensitive
+        // ("Combat" and "combat" should be the same tag). This index only
+        // enforces uniqueness on the EXACT casing as stored (Postgres's
+        // default collation is case-sensitive) - it does NOT by itself
+        // stop "Combat" and "combat" from existing as two separate rows.
+        // TagsController.Create does a case-insensitive lookup before
+        // inserting, which handles this for all normal usage; see the
+        // TODO below for the remaining narrow race-condition gap and what
+        // a fully airtight fix would need.
+        builder.HasIndex(t => t.Name).IsUnique().HasDatabaseName("IX_Tags_Name");
     }
 }
+
+// TODO (case-insensitive tag uniqueness): the index above does not yet
+// guarantee "Combat" and "combat" can't both exist as separate Tag rows -
+// it only prevents two rows with the EXACT same casing. The application
+// layer (TagsController.Create) checks case-insensitively before
+// inserting, which closes this for all normal usage, but a true
+// belt-and-suspenders fix needs either:
+//   (a) a Postgres functional unique index on lower("Name") added via a
+//       raw SQL migration step (HasIndex(...).HasFilter(...) doesn't
+//       cover this; it'd need migrationBuilder.Sql(...) in the generated
+//       migration, or an EF "computed column" property), or
+//   (b) the citext column type/extension.
+// Revisit this once we're running a real migration review pass - flagging
+// here rather than guessing at exact EF/Npgsql API shapes without being
+// able to compile-verify them in this environment.
 
 public class AbilityDefinitionTagConfiguration : IEntityTypeConfiguration<AbilityDefinitionTag>
 {
@@ -109,12 +131,15 @@ public class AbilityDefinitionTagConfiguration : IEntityTypeConfiguration<Abilit
             .HasForeignKey(t => t.AbilityDefinitionId)
             .OnDelete(DeleteBehavior.Cascade);
 
-        // Deleting a Tag removes it from every ability that had it, rather
-        // than blocking the delete - tags are just labels, not load-bearing.
+        // Deleting a Tag is blocked while any ability still uses it - the
+        // owner of the delete action (an admin/cleanup flow, or a user
+        // tidying up unused tags) needs to detach it from every ability
+        // first. Enforced at the database level so this can't be bypassed
+        // by an application bug.
         builder.HasOne(t => t.Tag)
             .WithMany()
             .HasForeignKey(t => t.TagId)
-            .OnDelete(DeleteBehavior.Cascade);
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }
 

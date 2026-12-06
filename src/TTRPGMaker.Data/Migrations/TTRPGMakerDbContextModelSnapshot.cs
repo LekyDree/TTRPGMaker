@@ -788,7 +788,8 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("Name")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasDatabaseName("IX_Tags_Name");
 
                     b.ToTable("Tags");
                 });
@@ -858,7 +859,7 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.Tag", "Tag")
                         .WithMany()
                         .HasForeignKey("TagId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.Navigation("AbilityDefinition");
