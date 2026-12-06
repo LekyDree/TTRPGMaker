@@ -56,4 +56,7 @@ public class User
     public ICollection<AbilityLike> AbilityLikes { get; set; } = new List<AbilityLike>();
     public ICollection<PackageLike> PackageLikes { get; set; } = new List<PackageLike>();
     public ICollection<CharacterLike> CharacterLikes { get; set; } = new List<CharacterLike>();
+
+    /// <summary>Active and expired refresh tokens issued to this user. See <see cref="RefreshToken"/>.</summary>
+    public ICollection<RefreshToken> RefreshTokens { get; set; } = new List<RefreshToken>();
 }

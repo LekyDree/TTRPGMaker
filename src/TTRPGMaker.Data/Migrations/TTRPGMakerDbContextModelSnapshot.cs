@@ -737,6 +737,42 @@ namespace TTRPGMaker.Data.Migrations
                     b.ToTable("PackagePostings");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.RefreshToken", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("RefreshTokens");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.Tag", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1128,6 +1164,17 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("Publisher");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.RefreshToken", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany("RefreshTokens")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.AbilityDefinition", b =>
                 {
                     b.Navigation("Attributes");
@@ -1227,6 +1274,8 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("PackagePostings");
 
                     b.Navigation("Packages");
+
+                    b.Navigation("RefreshTokens");
                 });
 #pragma warning restore 612, 618
         }

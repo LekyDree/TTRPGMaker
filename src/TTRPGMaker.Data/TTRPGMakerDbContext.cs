@@ -15,6 +15,7 @@ public class TTRPGMakerDbContext : DbContext
     }
 
     public DbSet<User> Users => Set<User>();
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<Package> Packages => Set<Package>();
     public DbSet<PackageLineage> PackageLineages => Set<PackageLineage>();
     public DbSet<PackagePosting> PackagePostings => Set<PackagePosting>();
