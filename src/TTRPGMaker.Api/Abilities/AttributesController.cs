@@ -81,6 +81,11 @@ public class AttributesController : ControllerBase
             return BadRequest(validationError);
         }
 
+        if (request.Type == AttributeType.Enum && request.Formula is null && request.DefaultValue is not null)
+        {
+            return BadRequest("An Enum attribute can't have a default value until it has options. Add options first; the first one becomes the default.");
+        }
+
         var nameTaken = await _db.AttributeDefinitions.AnyAsync(a => a.AbilityId == abilityId && a.Name == request.Name);
         if (nameTaken)
         {
@@ -135,12 +140,34 @@ public class AttributesController : ControllerBase
             return Conflict($"This ability already has an attribute named '{request.Name}'.");
         }
 
+        // A formula fully determines the attribute's value when present, so
+        // DefaultValue only applies when there's no formula.
+        var newDefault = request.Formula is null ? request.DefaultValue : null;
+
+        if (request.Type == AttributeType.Enum && request.Formula is null)
+        {
+            var options = attribute.EnumOptions.OrderBy(o => o.DisplayOrder).ToList();
+
+            if (newDefault is null)
+            {
+                // An Enum with options always has a default; fall back to the first.
+                newDefault = options.FirstOrDefault()?.Value;
+            }
+            else if (!options.Any(o => o.Value == newDefault))
+            {
+                return BadRequest($"'{newDefault}' isn't one of this attribute's options.");
+            }
+        }
+
+        // Changing away from Enum removes its options.
+        if (attribute.Type == AttributeType.Enum && request.Type != AttributeType.Enum)
+        {
+            _db.EnumOptions.RemoveRange(attribute.EnumOptions.ToList());
+        }
+
         attribute.Name = request.Name;
         attribute.Type = request.Type;
-        // A formula fully determines the attribute's value when present -
-        // DefaultValue is meaningless (and we don't want stale data lying
-        // around) once a formula is set.
-        attribute.DefaultValue = request.Formula is null ? request.DefaultValue : null;
+        attribute.DefaultValue = newDefault;
         attribute.Formula = request.Formula;
         attribute.IsDisplayedInCard = request.IsDisplayedInCard;
         attribute.DisplayOrder = request.DisplayOrder;

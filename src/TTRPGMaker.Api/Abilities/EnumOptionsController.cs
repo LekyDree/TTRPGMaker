@@ -8,11 +8,12 @@ using TTRPGMaker.Domain;
 namespace TTRPGMaker.Api.Abilities;
 
 /// <summary>
-/// CRUD for the valid options on an Enum-typed attribute. Nested under
-/// the attribute's route, same ownership-checking pattern as
-/// AttributesController: every endpoint walks attribute -> ability ->
-/// owner to confirm the current user actually owns this chain before
-/// touching anything.
+/// CRUD for the valid options on an Enum-typed attribute. Every endpoint
+/// walks attribute -> ability -> owner to confirm the current user owns
+/// the chain. This controller also keeps the attribute's DefaultValue in
+/// sync with its options: the first option added becomes the default,
+/// renaming the default option renames the default, and deleting it
+/// promotes the next option (or null if none remain).
 /// </summary>
 [ApiController]
 [Route("api/attributes/{attributeId}/enum-options")]
@@ -52,9 +53,21 @@ public class EnumOptionsController : ControllerBase
             return NotFound();
         }
 
+        if (attribute.Type != AttributeType.Enum)
+        {
+            return BadRequest("Options can only be added to attributes of type Enum.");
+        }
+
         if (string.IsNullOrWhiteSpace(request.Value))
         {
             return BadRequest("Value is required.");
+        }
+
+        var duplicate = await _db.EnumOptions.AnyAsync(o =>
+            o.AttributeId == attributeId && o.Value.ToLower() == request.Value.ToLower());
+        if (duplicate)
+        {
+            return Conflict($"This attribute already has an option '{request.Value}'.");
         }
 
         var option = new EnumOption
@@ -65,6 +78,14 @@ public class EnumOptionsController : ControllerBase
         };
 
         _db.EnumOptions.Add(option);
+
+        // First option becomes the default (unless a formula determines
+        // the value, in which case there's no default to maintain).
+        if (attribute.Formula is null && attribute.DefaultValue is null)
+        {
+            attribute.DefaultValue = option.Value;
+        }
+
         await _db.SaveChangesAsync();
 
         return CreatedAtAction(nameof(List), new { attributeId }, EnumOptionResponse.From(option));
@@ -90,6 +111,19 @@ public class EnumOptionsController : ControllerBase
             return BadRequest("Value is required.");
         }
 
+        var duplicate = await _db.EnumOptions.AnyAsync(o =>
+            o.AttributeId == attributeId && o.Id != id && o.Value.ToLower() == request.Value.ToLower());
+        if (duplicate)
+        {
+            return Conflict($"This attribute already has an option '{request.Value}'.");
+        }
+
+        // If this option is the current default, the default follows the rename.
+        if (attribute.DefaultValue == option.Value)
+        {
+            attribute.DefaultValue = request.Value;
+        }
+
         option.Value = request.Value;
         option.DisplayOrder = request.DisplayOrder;
 
@@ -113,7 +147,20 @@ public class EnumOptionsController : ControllerBase
             return NotFound();
         }
 
+        var wasDefault = attribute.DefaultValue == option.Value;
+
         _db.EnumOptions.Remove(option);
+
+        if (wasDefault)
+        {
+            // Promote the next option by display order, or null if none remain.
+            attribute.DefaultValue = await _db.EnumOptions
+                .Where(o => o.AttributeId == attributeId && o.Id != id)
+                .OrderBy(o => o.DisplayOrder)
+                .Select(o => o.Value)
+                .FirstOrDefaultAsync();
+        }
+
         await _db.SaveChangesAsync();
 
         return NoContent();
