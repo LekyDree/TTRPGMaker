@@ -791,7 +791,10 @@ namespace TTRPGMaker.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("IX_Tags_Name");
 
-                    b.ToTable("Tags");
+                    b.ToTable("Tags", t =>
+                        {
+                            t.HasCheckConstraint("CK_Tags_Name_Lowercase", "\"Name\" = lower(\"Name\")");
+                        });
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.User", b =>

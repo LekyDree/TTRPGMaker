@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -14,6 +15,10 @@ namespace TTRPGMaker.Api.Abilities;
 /// every endpoint here re-checks that the ability exists AND belongs to
 /// the current user before touching its attributes, so there's no way to
 /// reach another user's data by guessing an attribute id.
+///
+/// Ordering is server-managed: new attributes are appended, deleting one
+/// closes the gap, and PUT .../order sets a new order. Positions are always
+/// exactly 1..n.
 /// </summary>
 [ApiController]
 [Route("api/abilities/{abilityId}/attributes")]
@@ -40,24 +45,16 @@ public class AttributesController : ControllerBase
             .Include(a => a.EnumOptions)
             .Where(a => a.AbilityId == abilityId)
             .OrderBy(a => a.DisplayOrder)
+            .ThenBy(a => a.Id)
             .ToListAsync();
 
         return attributes.Select(AttributeResponse.From).ToList();
     }
 
-    [HttpGet("{attributeId}")]
+    [HttpGet("{attributeId:guid}")]
     public async Task<ActionResult<AttributeResponse>> Get(Guid abilityId, Guid attributeId)
     {
-        var ability = await GetOwnedAbilityOrNull(abilityId);
-        if (ability is null)
-        {
-            return NotFound();
-        }
-
-        var attribute = await _db.AttributeDefinitions
-            .Include(a => a.EnumOptions)
-            .FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityId == abilityId);
-
+        var attribute = await LoadOwnedAttributeOrNull(abilityId, attributeId);
         if (attribute is null)
         {
             return NotFound();
@@ -75,13 +72,15 @@ public class AttributesController : ControllerBase
             return NotFound();
         }
 
-        var validationError = ValidateRequest(request.Name, request.Formula);
+        var formula = NormalizeFormula(request.Formula);
+
+        var validationError = ValidateRequest(request.Name, formula);
         if (validationError is not null)
         {
             return BadRequest(validationError);
         }
 
-        if (request.Type == AttributeType.Enum && request.Formula is null && request.DefaultValue is not null)
+        if (request.Type == AttributeType.Enum && formula is null && request.DefaultValue is not null)
         {
             return BadRequest("An Enum attribute can't have a default value until it has options. Add options first; the first one becomes the default.");
         }
@@ -92,15 +91,20 @@ public class AttributesController : ControllerBase
             return Conflict($"This ability already has an attribute named '{request.Name}'.");
         }
 
+        // Append to the end of the list.
+        var lastPosition = await _db.AttributeDefinitions
+            .Where(a => a.AbilityId == abilityId)
+            .MaxAsync(a => (int?)a.DisplayOrder) ?? 0;
+
         var attribute = new AttributeDefinition
         {
             AbilityId = abilityId,
             Name = request.Name,
             Type = request.Type,
-            DefaultValue = request.Formula is null ? request.DefaultValue : null,
-            Formula = request.Formula,
+            DefaultValue = formula is null ? request.DefaultValue : null,
+            Formula = formula,
             IsDisplayedInCard = request.IsDisplayedInCard,
-            DisplayOrder = request.DisplayOrder,
+            DisplayOrder = lastPosition + 1,
         };
 
         _db.AttributeDefinitions.Add(attribute);
@@ -109,8 +113,59 @@ public class AttributesController : ControllerBase
         return CreatedAtAction(nameof(Get), new { abilityId, attributeId = attribute.Id }, AttributeResponse.From(attribute));
     }
 
-    [HttpPut("{attributeId}")]
+    /// <summary>Full replace: every field must be sent. To change only some fields, use PATCH.</summary>
+    [HttpPut("{attributeId:guid}")]
     public async Task<ActionResult<AttributeResponse>> Update(Guid abilityId, Guid attributeId, UpdateAttributeRequest request)
+    {
+        var attribute = await LoadOwnedAttributeOrNull(abilityId, attributeId);
+        if (attribute is null)
+        {
+            return NotFound();
+        }
+
+        return await ApplyUpdate(attribute, new AttributeValues(
+            request.Name, request.Type, request.DefaultValue, request.Formula, request.IsDisplayedInCard));
+    }
+
+    /// <summary>
+    /// Partial update: only the fields present in the body change. Accepts
+    /// name, type, defaultValue, formula and isDisplayedInCard. Sending a
+    /// field as null clears it (where allowed); leaving it out leaves it alone.
+    /// </summary>
+    [HttpPatch("{attributeId:guid}")]
+    public async Task<ActionResult<AttributeResponse>> Patch(Guid abilityId, Guid attributeId, [FromBody] JsonElement body)
+    {
+        var patch = PatchBody.TryParse(body, AttributePatching.Fields, out var parseError);
+        if (patch is null)
+        {
+            return BadRequest(parseError);
+        }
+
+        var attribute = await LoadOwnedAttributeOrNull(abilityId, attributeId);
+        if (attribute is null)
+        {
+            return NotFound();
+        }
+
+        var current = new AttributeValues(
+            attribute.Name, attribute.Type, attribute.DefaultValue, attribute.Formula, attribute.IsDisplayedInCard);
+
+        var merged = AttributePatching.Merge(current, patch, out var mergeError);
+        if (merged is null)
+        {
+            return BadRequest(mergeError);
+        }
+
+        return await ApplyUpdate(attribute, merged);
+    }
+
+    /// <summary>
+    /// Sets the order of the ability's attributes. The body is the complete
+    /// list of this ability's attribute ids in the desired order, e.g.
+    /// { "ids": ["...", "...", "..."] }.
+    /// </summary>
+    [HttpPut("order")]
+    public async Task<ActionResult<List<AttributeResponse>>> Reorder(Guid abilityId, ReorderRequest request)
     {
         var ability = await GetOwnedAbilityOrNull(abilityId);
         if (ability is null)
@@ -118,66 +173,23 @@ public class AttributesController : ControllerBase
             return NotFound();
         }
 
-        var attribute = await _db.AttributeDefinitions
+        var attributes = await _db.AttributeDefinitions
             .Include(a => a.EnumOptions)
-            .FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityId == abilityId);
+            .Where(a => a.AbilityId == abilityId)
+            .ToListAsync();
 
-        if (attribute is null)
+        var error = OrderingHelper.TryReorder(attributes, request.Ids, a => a.Id, (a, position) => a.DisplayOrder = position);
+        if (error is not null)
         {
-            return NotFound();
+            return BadRequest(error);
         }
-
-        var validationError = ValidateRequest(request.Name, request.Formula);
-        if (validationError is not null)
-        {
-            return BadRequest(validationError);
-        }
-
-        var nameTaken = await _db.AttributeDefinitions
-            .AnyAsync(a => a.AbilityId == abilityId && a.Name == request.Name && a.Id != attributeId);
-        if (nameTaken)
-        {
-            return Conflict($"This ability already has an attribute named '{request.Name}'.");
-        }
-
-        // A formula fully determines the attribute's value when present, so
-        // DefaultValue only applies when there's no formula.
-        var newDefault = request.Formula is null ? request.DefaultValue : null;
-
-        if (request.Type == AttributeType.Enum && request.Formula is null)
-        {
-            var options = attribute.EnumOptions.OrderBy(o => o.DisplayOrder).ToList();
-
-            if (newDefault is null)
-            {
-                // An Enum with options always has a default; fall back to the first.
-                newDefault = options.FirstOrDefault()?.Value;
-            }
-            else if (!options.Any(o => o.Value == newDefault))
-            {
-                return BadRequest($"'{newDefault}' isn't one of this attribute's options.");
-            }
-        }
-
-        // Changing away from Enum removes its options.
-        if (attribute.Type == AttributeType.Enum && request.Type != AttributeType.Enum)
-        {
-            _db.EnumOptions.RemoveRange(attribute.EnumOptions.ToList());
-        }
-
-        attribute.Name = request.Name;
-        attribute.Type = request.Type;
-        attribute.DefaultValue = newDefault;
-        attribute.Formula = request.Formula;
-        attribute.IsDisplayedInCard = request.IsDisplayedInCard;
-        attribute.DisplayOrder = request.DisplayOrder;
 
         await _db.SaveChangesAsync();
 
-        return AttributeResponse.From(attribute);
+        return attributes.OrderBy(a => a.DisplayOrder).Select(AttributeResponse.From).ToList();
     }
 
-    [HttpDelete("{attributeId}")]
+    [HttpDelete("{attributeId:guid}")]
     public async Task<IActionResult> Delete(Guid abilityId, Guid attributeId)
     {
         var ability = await GetOwnedAbilityOrNull(abilityId);
@@ -193,9 +205,76 @@ public class AttributesController : ControllerBase
         }
 
         _db.AttributeDefinitions.Remove(attribute);
+
+        // Close the gap so positions stay 1..n.
+        var remaining = await _db.AttributeDefinitions
+            .Where(a => a.AbilityId == abilityId && a.Id != attributeId)
+            .OrderBy(a => a.DisplayOrder)
+            .ThenBy(a => a.Id)
+            .ToListAsync();
+        OrderingHelper.Renumber(remaining, (a, position) => a.DisplayOrder = position);
+
         await _db.SaveChangesAsync();
 
         return NoContent();
+    }
+
+    /// <summary>
+    /// The shared update path for PUT and PATCH: validates the final set of
+    /// values, enforces the enum/default rules, and saves. Position is never
+    /// touched here - that's only changed by append, delete, and reorder.
+    /// </summary>
+    private async Task<ActionResult<AttributeResponse>> ApplyUpdate(AttributeDefinition attribute, AttributeValues values)
+    {
+        var formula = NormalizeFormula(values.Formula);
+
+        var validationError = ValidateRequest(values.Name, formula);
+        if (validationError is not null)
+        {
+            return BadRequest(validationError);
+        }
+
+        var nameTaken = await _db.AttributeDefinitions
+            .AnyAsync(a => a.AbilityId == attribute.AbilityId && a.Name == values.Name && a.Id != attribute.Id);
+        if (nameTaken)
+        {
+            return Conflict($"This ability already has an attribute named '{values.Name}'.");
+        }
+
+        // A formula fully determines the attribute's value when present, so
+        // DefaultValue only applies when there's no formula.
+        var newDefault = formula is null ? values.DefaultValue : null;
+
+        if (values.Type == AttributeType.Enum && formula is null)
+        {
+            var options = attribute.EnumOptions.OrderBy(o => o.DisplayOrder).ThenBy(o => o.Id).ToList();
+
+            if (newDefault is null)
+            {
+                // An Enum with options always has a default; fall back to the first.
+                newDefault = options.FirstOrDefault()?.Value;
+            }
+            else if (!options.Any(o => o.Value == newDefault))
+            {
+                return BadRequest($"'{newDefault}' isn't one of this attribute's options.");
+            }
+        }
+
+        // Changing away from Enum removes its options.
+        if (attribute.Type == AttributeType.Enum && values.Type != AttributeType.Enum)
+        {
+            _db.EnumOptions.RemoveRange(attribute.EnumOptions.ToList());
+        }
+
+        attribute.Name = values.Name;
+        attribute.Type = values.Type;
+        attribute.DefaultValue = newDefault;
+        attribute.Formula = formula;
+        attribute.IsDisplayedInCard = values.IsDisplayedInCard;
+
+        await _db.SaveChangesAsync();
+
+        return AttributeResponse.From(attribute);
     }
 
     private async Task<AbilityDefinition?> GetOwnedAbilityOrNull(Guid abilityId)
@@ -204,6 +283,19 @@ public class AttributesController : ControllerBase
         return await _db.AbilityDefinitions.FirstOrDefaultAsync(a => a.Id == abilityId && a.OwnerId == userId);
     }
 
+    /// <summary>Loads an attribute (with its enum options) only if it belongs to the given ability AND that ability belongs to the current user.</summary>
+    private async Task<AttributeDefinition?> LoadOwnedAttributeOrNull(Guid abilityId, Guid attributeId)
+    {
+        var userId = User.RequireUserId();
+        return await _db.AttributeDefinitions
+            .Include(a => a.EnumOptions)
+            .FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityId == abilityId && a.Ability.OwnerId == userId);
+    }
+
+    /// <summary>A blank formula means "no formula" - store null rather than an empty string that would make the attribute formula-driven.</summary>
+    private static string? NormalizeFormula(string? formula) =>
+        string.IsNullOrWhiteSpace(formula) ? null : formula;
+
     /// <summary>
     /// Shared validation for create/update: required name, and if a
     /// formula is present, it must parse. (DefaultValue has no format to
@@ -211,14 +303,14 @@ public class AttributesController : ControllerBase
     /// on Type, and type-specific value validation is left for later
     /// rather than duplicating the formula engine's type-checking here.)
     /// </summary>
-    private static string? ValidateRequest(string name, string? formula)
+    private static string? ValidateRequest(string? name, string? formula)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             return "Name is required.";
         }
 
-        if (!string.IsNullOrWhiteSpace(formula))
+        if (formula is not null)
         {
             var formulaError = FormulaValidator.Validate(formula);
             if (formulaError is not null)

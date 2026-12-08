@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -53,8 +54,11 @@ public class AbilitiesController : ControllerBase
             // result set further.
             foreach (var tagName in query.Tags)
             {
-                var normalizedTagName = tagName.Trim().ToLowerInvariant();
-                abilities = abilities.Where(a => a.Tags.Any(t => t.Tag.Name.ToLower() == normalizedTagName));
+                // Stored tag names are always normalized (see TagNames), so
+                // normalizing the requested name the same way makes this an
+                // exact, index-friendly comparison.
+                var normalizedTagName = TagNames.Normalize(tagName);
+                abilities = abilities.Where(a => a.Tags.Any(t => t.Tag.Name == normalizedTagName));
             }
         }
 
@@ -121,6 +125,7 @@ public class AbilitiesController : ControllerBase
         return CreatedAtAction(nameof(Get), new { id = ability.Id }, AbilityResponse.From(ability));
     }
 
+    /// <summary>Full replace: every field must be sent. To change only some fields, use PATCH.</summary>
     [HttpPut("{id}")]
     public async Task<ActionResult<AbilityResponse>> Update(Guid id, UpdateAbilityRequest request)
     {
@@ -142,6 +147,67 @@ public class AbilitiesController : ControllerBase
 
         ability.Name = request.Name;
         ability.Description = request.Description;
+
+        await _db.SaveChangesAsync();
+
+        return AbilityResponse.From(ability);
+    }
+
+    private static readonly string[] PatchableFields = { "name", "description" };
+
+    /// <summary>
+    /// Partial update: only the fields present in the body change. Accepts
+    /// name and description. Sending description as null clears it; leaving
+    /// it out leaves it alone.
+    /// </summary>
+    [HttpPatch("{id}")]
+    public async Task<ActionResult<AbilityResponse>> Patch(Guid id, [FromBody] JsonElement body)
+    {
+        var patch = PatchBody.TryParse(body, PatchableFields, out var parseError);
+        if (patch is null)
+        {
+            return BadRequest(parseError);
+        }
+
+        var userId = User.RequireUserId();
+
+        var ability = await _db.AbilityDefinitions
+            .Include(a => a.Tags).ThenInclude(t => t.Tag)
+            .FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == userId);
+
+        if (ability is null)
+        {
+            return NotFound();
+        }
+
+        var name = ability.Name;
+        var description = ability.Description;
+
+        if (patch.Has("name"))
+        {
+            if (!patch.TryGetString("name", allowNull: false, out var newName, out var nameError))
+            {
+                return BadRequest(nameError);
+            }
+
+            name = newName!;
+        }
+
+        if (patch.Has("description"))
+        {
+            if (!patch.TryGetString("description", allowNull: true, out description, out var descriptionError))
+            {
+                return BadRequest(descriptionError);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return BadRequest("Name is required.");
+        }
+
+        ability.Name = name;
+        ability.Description = description;
 
         await _db.SaveChangesAsync();
 

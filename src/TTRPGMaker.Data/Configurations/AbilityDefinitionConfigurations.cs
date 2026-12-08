@@ -91,33 +91,21 @@ public class TagConfiguration : IEntityTypeConfiguration<Tag>
 
         builder.Property(t => t.Name).IsRequired().HasMaxLength(50);
 
-        // Tag names are shared/reused and meant to be case-insensitive
-        // ("Combat" and "combat" should be the same tag). This index only
-        // enforces uniqueness on the EXACT casing as stored (Postgres's
-        // default collation is case-sensitive) - it does NOT by itself
-        // stop "Combat" and "combat" from existing as two separate rows.
-        // TagsController.Create does a case-insensitive lookup before
-        // inserting, which handles this for all normal usage; see the
-        // TODO below for the remaining narrow race-condition gap and what
-        // a fully airtight fix would need.
+        // Tag names are always stored lowercase (TagsController normalizes
+        // them via TagNames before saving; the front-end capitalizes for
+        // display). Two database rules make that airtight:
+        //   1. This check constraint refuses any name that isn't already
+        //      lowercase, so a bug in application code can't sneak in "Magic".
+        //   2. The unique index below then only has to compare exact strings
+        //      to guarantee "Magic", "MAGIC" and "magic" can't coexist -
+        //      they could only ever have been stored as "magic".
+        // Together these enforce case-insensitive uniqueness in the database
+        // itself, including when two requests race to create the same tag.
         builder.HasIndex(t => t.Name).IsUnique().HasDatabaseName("IX_Tags_Name");
+
+        builder.ToTable(t => t.HasCheckConstraint("CK_Tags_Name_Lowercase", "\"Name\" = lower(\"Name\")"));
     }
 }
-
-// TODO (case-insensitive tag uniqueness): the index above does not yet
-// guarantee "Combat" and "combat" can't both exist as separate Tag rows -
-// it only prevents two rows with the EXACT same casing. The application
-// layer (TagsController.Create) checks case-insensitively before
-// inserting, which closes this for all normal usage, but a true
-// belt-and-suspenders fix needs either:
-//   (a) a Postgres functional unique index on lower("Name") added via a
-//       raw SQL migration step (HasIndex(...).HasFilter(...) doesn't
-//       cover this; it'd need migrationBuilder.Sql(...) in the generated
-//       migration, or an EF "computed column" property), or
-//   (b) the citext column type/extension.
-// Revisit this once we're running a real migration review pass - flagging
-// here rather than guessing at exact EF/Npgsql API shapes without being
-// able to compile-verify them in this environment.
 
 public class AbilityDefinitionTagConfiguration : IEntityTypeConfiguration<AbilityDefinitionTag>
 {

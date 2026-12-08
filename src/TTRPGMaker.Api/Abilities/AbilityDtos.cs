@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using TTRPGMaker.Domain;
 
 namespace TTRPGMaker.Api.Abilities;
@@ -6,7 +7,14 @@ namespace TTRPGMaker.Api.Abilities;
 
 public record CreateAbilityRequest(string Name, string? Description);
 
-public record UpdateAbilityRequest(string Name, string? Description);
+/// <summary>
+/// PUT replaces the whole resource, so every field must be present in the
+/// body (null is fine for nullable ones). A missing field is a 400 rather
+/// than silently resetting that field. Use PATCH to change only some fields.
+/// </summary>
+public record UpdateAbilityRequest(
+    [property: JsonRequired] string Name,
+    [property: JsonRequired] string? Description);
 
 public record AbilityResponse(
     Guid Id,
@@ -49,21 +57,24 @@ public class AbilityListQuery
 
 // ----- Attributes -----
 
+/// <summary>
+/// New attributes are always appended to the end of the ability's list -
+/// there's no displayOrder to send. Use the reorder endpoint to move them.
+/// </summary>
 public record CreateAttributeRequest(
     string Name,
-    AttributeType Type,
+    [property: JsonRequired] AttributeType Type,
     string? DefaultValue,
     string? Formula,
-    bool IsDisplayedInCard,
-    int DisplayOrder);
+    bool IsDisplayedInCard);
 
+/// <summary>PUT replaces the whole attribute: every field must be present (null is fine for defaultValue and formula).</summary>
 public record UpdateAttributeRequest(
-    string Name,
-    AttributeType Type,
-    string? DefaultValue,
-    string? Formula,
-    bool IsDisplayedInCard,
-    int DisplayOrder);
+    [property: JsonRequired] string Name,
+    [property: JsonRequired] AttributeType Type,
+    [property: JsonRequired] string? DefaultValue,
+    [property: JsonRequired] string? Formula,
+    [property: JsonRequired] bool IsDisplayedInCard);
 
 public record AttributeResponse(
     Guid Id,
@@ -85,20 +96,29 @@ public record AttributeResponse(
         attribute.Formula,
         attribute.IsDisplayedInCard,
         attribute.DisplayOrder,
-        attribute.EnumOptions.OrderBy(o => o.DisplayOrder).Select(EnumOptionResponse.From).ToList());
+        attribute.EnumOptions.OrderBy(o => o.DisplayOrder).ThenBy(o => o.Id).Select(EnumOptionResponse.From).ToList());
 }
 
 // ----- Enum options -----
 
-public record CreateEnumOptionRequest(string Value, int DisplayOrder);
+/// <summary>New options are appended to the end of the attribute's list. Use the reorder endpoint to move them.</summary>
+public record CreateEnumOptionRequest(string Value);
 
-public record UpdateEnumOptionRequest(string Value, int DisplayOrder);
+public record UpdateEnumOptionRequest(string Value);
 
 public record EnumOptionResponse(Guid Id, Guid AttributeId, string Value, int DisplayOrder)
 {
     public static EnumOptionResponse From(EnumOption option) => new(
         option.Id, option.AttributeId, option.Value, option.DisplayOrder);
 }
+
+// ----- Ordering -----
+
+/// <summary>
+/// The complete list of item ids in the desired order. Used by the reorder
+/// endpoints for attributes and enum options.
+/// </summary>
+public record ReorderRequest([property: JsonRequired] List<Guid> Ids);
 
 // ----- Tags -----
 

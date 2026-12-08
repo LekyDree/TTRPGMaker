@@ -48,22 +48,28 @@ public class TagsController : ControllerBase
     /// <summary>
     /// The "confirm creation" step of the AO3-style flow: the frontend
     /// calls this once the user has explicitly confirmed they want to
-    /// create a tag that didn't show up in Search results. Tag names are
-    /// case-insensitively unique, so this also acts as a safe "get or
-    /// create" if the tag was created by someone else in between the
-    /// user's search and their confirm click.
+    /// create a tag that didn't show up in Search results. Names are
+    /// normalized first (trimmed, whitespace collapsed, lowercased - see
+    /// TagNames), so "MAGIC" and "magic" are the same tag. This is a safe
+    /// "get or create": if the tag already exists, including because
+    /// someone else created it a moment ago, the existing one is returned.
     /// </summary>
     [HttpPost("api/tags")]
     public async Task<ActionResult<TagResponse>> Create(CreateTagRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Name))
+        var name = TagNames.Normalize(request.Name);
+
+        if (name.Length == 0)
         {
             return BadRequest("Name is required.");
         }
 
-        var name = request.Name.Trim();
+        if (name.Length > TagNames.MaxLength)
+        {
+            return BadRequest($"Tag names can be at most {TagNames.MaxLength} characters.");
+        }
 
-        var existing = await _db.Tags.FirstOrDefaultAsync(t => t.Name.ToLower() == name.ToLower());
+        var existing = await _db.Tags.FirstOrDefaultAsync(t => t.Name == name);
         if (existing is not null)
         {
             return TagResponse.From(existing);
@@ -71,7 +77,26 @@ public class TagsController : ControllerBase
 
         var tag = new Tag { Name = name };
         _db.Tags.Add(tag);
-        await _db.SaveChangesAsync();
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            // Two requests tried to create the same tag at the same moment
+            // and the other one won (the unique index on Name rejected ours).
+            // Forget our failed insert and return the winner's tag instead.
+            _db.Entry(tag).State = EntityState.Detached;
+
+            existing = await _db.Tags.FirstOrDefaultAsync(t => t.Name == name);
+            if (existing is null)
+            {
+                throw; // Not a duplicate - a genuine failure, so don't hide it.
+            }
+
+            return TagResponse.From(existing);
+        }
 
         return TagResponse.From(tag);
     }

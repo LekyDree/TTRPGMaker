@@ -14,6 +14,11 @@ namespace TTRPGMaker.Api.Abilities;
 /// sync with its options: the first option added becomes the default,
 /// renaming the default option renames the default, and deleting it
 /// promotes the next option (or null if none remain).
+///
+/// Ordering is server-managed: new options are appended, deleting one
+/// closes the gap, and PUT .../order sets a new order. Positions are always
+/// exactly 1..n. An option only has one editable field (its value), so
+/// there's no PATCH here - PUT already covers it.
 /// </summary>
 [ApiController]
 [Route("api/attributes/{attributeId}/enum-options")]
@@ -39,6 +44,7 @@ public class EnumOptionsController : ControllerBase
         var options = await _db.EnumOptions
             .Where(o => o.AttributeId == attributeId)
             .OrderBy(o => o.DisplayOrder)
+            .ThenBy(o => o.Id)
             .ToListAsync();
 
         return options.Select(EnumOptionResponse.From).ToList();
@@ -70,11 +76,16 @@ public class EnumOptionsController : ControllerBase
             return Conflict($"This attribute already has an option '{request.Value}'.");
         }
 
+        // Append to the end of the list.
+        var lastPosition = await _db.EnumOptions
+            .Where(o => o.AttributeId == attributeId)
+            .MaxAsync(o => (int?)o.DisplayOrder) ?? 0;
+
         var option = new EnumOption
         {
             AttributeId = attributeId,
             Value = request.Value,
-            DisplayOrder = request.DisplayOrder,
+            DisplayOrder = lastPosition + 1,
         };
 
         _db.EnumOptions.Add(option);
@@ -91,7 +102,7 @@ public class EnumOptionsController : ControllerBase
         return CreatedAtAction(nameof(List), new { attributeId }, EnumOptionResponse.From(option));
     }
 
-    [HttpPut("{id}")]
+    [HttpPut("{id:guid}")]
     public async Task<ActionResult<EnumOptionResponse>> Update(Guid attributeId, Guid id, UpdateEnumOptionRequest request)
     {
         var attribute = await GetOwnedAttributeOrNull(attributeId);
@@ -125,14 +136,40 @@ public class EnumOptionsController : ControllerBase
         }
 
         option.Value = request.Value;
-        option.DisplayOrder = request.DisplayOrder;
 
         await _db.SaveChangesAsync();
 
         return EnumOptionResponse.From(option);
     }
 
-    [HttpDelete("{id}")]
+    /// <summary>
+    /// Sets the order of the attribute's options. The body is the complete
+    /// list of this attribute's option ids in the desired order, e.g.
+    /// { "ids": ["...", "...", "..."] }.
+    /// </summary>
+    [HttpPut("order")]
+    public async Task<ActionResult<List<EnumOptionResponse>>> Reorder(Guid attributeId, ReorderRequest request)
+    {
+        var attribute = await GetOwnedAttributeOrNull(attributeId);
+        if (attribute is null)
+        {
+            return NotFound();
+        }
+
+        var options = await _db.EnumOptions.Where(o => o.AttributeId == attributeId).ToListAsync();
+
+        var error = OrderingHelper.TryReorder(options, request.Ids, o => o.Id, (o, position) => o.DisplayOrder = position);
+        if (error is not null)
+        {
+            return BadRequest(error);
+        }
+
+        await _db.SaveChangesAsync();
+
+        return options.OrderBy(o => o.DisplayOrder).Select(EnumOptionResponse.From).ToList();
+    }
+
+    [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid attributeId, Guid id)
     {
         var attribute = await GetOwnedAttributeOrNull(attributeId);
@@ -151,14 +188,19 @@ public class EnumOptionsController : ControllerBase
 
         _db.EnumOptions.Remove(option);
 
+        // The options that remain, in order. Used both to close the gap in
+        // positions and, if we just deleted the default, to promote the next one.
+        var remaining = await _db.EnumOptions
+            .Where(o => o.AttributeId == attributeId && o.Id != id)
+            .OrderBy(o => o.DisplayOrder)
+            .ThenBy(o => o.Id)
+            .ToListAsync();
+
+        OrderingHelper.Renumber(remaining, (o, position) => o.DisplayOrder = position);
+
         if (wasDefault)
         {
-            // Promote the next option by display order, or null if none remain.
-            attribute.DefaultValue = await _db.EnumOptions
-                .Where(o => o.AttributeId == attributeId && o.Id != id)
-                .OrderBy(o => o.DisplayOrder)
-                .Select(o => o.Value)
-                .FirstOrDefaultAsync();
+            attribute.DefaultValue = remaining.FirstOrDefault()?.Value;
         }
 
         await _db.SaveChangesAsync();
