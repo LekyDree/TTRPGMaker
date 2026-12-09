@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Auth;
+using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -29,6 +30,14 @@ public class AbilitiesController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<List<AbilityResponse>>> List([FromQuery] AbilityListQuery query)
     {
+        var queryError = FieldValidation.FirstError(
+            FieldValidation.CheckNoNulls(query.Search, "Search"),
+            query.Tags?.Select(tag => FieldValidation.CheckNoNulls(tag, "Tag")).FirstOrDefault(error => error is not null));
+        if (queryError is not null)
+        {
+            return BadRequest(queryError);
+        }
+
         var userId = User.RequireUserId();
 
         var abilities = _db.AbilityDefinitions
@@ -110,6 +119,12 @@ public class AbilitiesController : ControllerBase
             return BadRequest("Name is required.");
         }
 
+        var textError = ValidateText(request.Name, request.Description);
+        if (textError is not null)
+        {
+            return BadRequest(textError);
+        }
+
         var userId = User.RequireUserId();
 
         var ability = new AbilityDefinition
@@ -134,6 +149,12 @@ public class AbilitiesController : ControllerBase
             return BadRequest("Name is required.");
         }
 
+        var textError = ValidateText(request.Name, request.Description);
+        if (textError is not null)
+        {
+            return BadRequest(textError);
+        }
+
         var userId = User.RequireUserId();
 
         var ability = await _db.AbilityDefinitions
@@ -148,10 +169,23 @@ public class AbilitiesController : ControllerBase
         ability.Name = request.Name;
         ability.Description = request.Description;
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Deleted by another request between loading it and saving.
+            return NotFound();
+        }
 
         return AbilityResponse.From(ability);
     }
+
+    /// <summary>Length (from the EF configuration) and null-character checks for an ability's text fields.</summary>
+    private string? ValidateText(string name, string? description) => FieldValidation.FirstError(
+        FieldValidation.CheckText<AbilityDefinition>(_db, nameof(AbilityDefinition.Name), name, "Name"),
+        FieldValidation.CheckText<AbilityDefinition>(_db, nameof(AbilityDefinition.Description), description, "Description"));
 
     private static readonly string[] PatchableFields = { "name", "description" };
 
@@ -206,10 +240,24 @@ public class AbilitiesController : ControllerBase
             return BadRequest("Name is required.");
         }
 
+        var textError = ValidateText(name, description);
+        if (textError is not null)
+        {
+            return BadRequest(textError);
+        }
+
         ability.Name = name;
         ability.Description = description;
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Deleted by another request between loading it and saving.
+            return NotFound();
+        }
 
         return AbilityResponse.From(ability);
     }
@@ -236,7 +284,20 @@ public class AbilitiesController : ControllerBase
         }
 
         _db.AbilityDefinitions.Remove(ability);
-        await _db.SaveChangesAsync();
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Already deleted by another request (e.g. a double-click) - the goal is met.
+        }
+        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+        {
+            // A character picked this ability up between our check above and the delete.
+            return Conflict("This ability can't be deleted while a character has it. Remove it from every character first.");
+        }
 
         return NoContent();
     }

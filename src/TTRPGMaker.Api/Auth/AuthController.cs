@@ -1,5 +1,7 @@
+using System.Text;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -10,6 +12,11 @@ namespace TTRPGMaker.Api.Auth;
 public class AuthController : ControllerBase
 {
     private const string RefreshCookieName = "refreshToken";
+
+    // bcrypt only uses the first 72 bytes of a password, so anything longer
+    // would be silently cut off. We reject it up front rather than let two
+    // different long passwords that share a 72-byte prefix both "work".
+    private const int MaxPasswordBytes = 72;
 
     private readonly TTRPGMakerDbContext _db;
     private readonly TokenService _tokens;
@@ -36,13 +43,33 @@ public class AuthController : ControllerBase
             return BadRequest("Password must be at least 8 characters.");
         }
 
+        if (Encoding.UTF8.GetByteCount(request.Password) > MaxPasswordBytes)
+        {
+            return BadRequest($"Password can be at most {MaxPasswordBytes} bytes. That's about {MaxPasswordBytes} characters, fewer if it includes accented or non-Latin characters.");
+        }
+
+        // Emails are case-insensitive, so they're stored trimmed and lowercase
+        // (usernames are NOT - they stay exactly as typed).
+        var email = EmailAddresses.Normalize(request.Email);
+
+        // Fully qualified because inside a controller "User" means the request's ClaimsPrincipal.
+        var fieldError = FieldValidation.FirstError(
+            FieldValidation.CheckText<TTRPGMaker.Domain.User>(_db, nameof(TTRPGMaker.Domain.User.Username), request.Username, "Username"),
+            FieldValidation.CheckText<TTRPGMaker.Domain.User>(_db, nameof(TTRPGMaker.Domain.User.Email), email, "Email"),
+            FieldValidation.CheckNoNulls(request.Password, "Password"),
+            EmailAddresses.Validate(email));
+        if (fieldError is not null)
+        {
+            return BadRequest(fieldError);
+        }
+
         var usernameTaken = await _db.Users.AnyAsync(u => u.Username == request.Username);
         if (usernameTaken)
         {
             return Conflict("That username is already taken.");
         }
 
-        var emailTaken = await _db.Users.AnyAsync(u => u.Email == request.Email);
+        var emailTaken = await _db.Users.AnyAsync(u => u.Email == email);
         if (emailTaken)
         {
             return Conflict("An account with that email already exists.");
@@ -51,12 +78,21 @@ public class AuthController : ControllerBase
         var user = new User
         {
             Username = request.Username,
-            Email = request.Email,
+            Email = email,
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
         };
 
         _db.Users.Add(user);
-        await _db.SaveChangesAsync();
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            // Someone registered the same username or email between our checks and the insert.
+            return Conflict("That username or email is already taken.");
+        }
 
         // Registering logs the user in immediately, same as login - issue
         // both tokens right away rather than making them log in separately.
@@ -66,8 +102,30 @@ public class AuthController : ControllerBase
     [HttpPost("login")]
     public async Task<ActionResult<AuthResponse>> Login(LoginRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Identifier) || string.IsNullOrEmpty(request.Password))
+        {
+            return BadRequest("Username/email and password are required.");
+        }
+
+        var identifierError = FieldValidation.CheckNoNulls(request.Identifier, "Username/email");
+        if (identifierError is not null)
+        {
+            return BadRequest(identifierError);
+        }
+
+        // Registration never allows a password this long, so it can't be correct -
+        // skip the database and the (deliberately slow) hash check.
+        if (Encoding.UTF8.GetByteCount(request.Password) > MaxPasswordBytes)
+        {
+            return Unauthorized("Invalid username/email or password.");
+        }
+
+        // The identifier may be a username (case-sensitive, compared as typed) or
+        // an email (case-insensitive, so compared in its stored, lowercase form).
+        var emailForm = EmailAddresses.Normalize(request.Identifier);
+
         var user = await _db.Users.FirstOrDefaultAsync(u =>
-            u.Username == request.Identifier || u.Email == request.Identifier);
+            u.Username == request.Identifier || u.Email == emailForm);
 
         // Deliberately the same error for "no such user" and "wrong
         // password" - revealing which one it was lets an attacker enumerate

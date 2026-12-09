@@ -12,8 +12,6 @@ namespace TTRPGMaker.Api.Abilities;
 /// </summary>
 public static class TagNames
 {
-    public const int MaxLength = 50;
-
     private static readonly Regex Whitespace = new(@"\s+", RegexOptions.Compiled);
 
     /// <summary>Returns the stored form of a tag name, or an empty string if there's nothing usable.</summary>

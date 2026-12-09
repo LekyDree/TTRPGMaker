@@ -41,8 +41,17 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
 
         builder.Property(u => u.CreatedAt).HasDefaultValueSql("now()");
 
-        // Usernames and emails must be unique across all users.
+        // Usernames and emails must be unique across all users. Usernames are
+        // case-sensitive ("Bob" and "bob" are different accounts). Emails are
+        // not: they're always stored trimmed and lowercase (AuthController
+        // normalizes them before saving), so this unique index only has to
+        // compare exact strings to be case-insensitive in effect.
         builder.HasIndex(u => u.Username).IsUnique();
         builder.HasIndex(u => u.Email).IsUnique();
+
+        // Backstop for the rule above: the database itself refuses an email
+        // that isn't already lowercase, so a bug in application code can't
+        // let "Bob@Example.com" and "bob@example.com" coexist.
+        builder.ToTable(t => t.HasCheckConstraint("CK_Users_Email_Lowercase", "\"Email\" = lower(\"Email\")"));
     }
 }

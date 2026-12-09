@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Auth;
+using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -33,6 +34,12 @@ public class TagsController : ControllerBase
     [HttpGet("api/tags")]
     public async Task<ActionResult<List<TagResponse>>> Search([FromQuery] string? search)
     {
+        var searchError = FieldValidation.CheckNoNulls(search, "Search");
+        if (searchError is not null)
+        {
+            return BadRequest(searchError);
+        }
+
         var query = _db.Tags.AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -64,9 +71,10 @@ public class TagsController : ControllerBase
             return BadRequest("Name is required.");
         }
 
-        if (name.Length > TagNames.MaxLength)
+        var textError = FieldValidation.CheckText<Tag>(_db, nameof(Tag.Name), name, "Tag name");
+        if (textError is not null)
         {
-            return BadRequest($"Tag names can be at most {TagNames.MaxLength} characters.");
+            return BadRequest(textError);
         }
 
         var existing = await _db.Tags.FirstOrDefaultAsync(t => t.Name == name);
@@ -122,7 +130,19 @@ public class TagsController : ControllerBase
         if (!alreadyAttached)
         {
             _db.AbilityDefinitionTags.Add(new AbilityDefinitionTag { AbilityDefinitionId = abilityId, TagId = tagId });
-            await _db.SaveChangesAsync();
+
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+            {
+                // An identical request attached it first - the goal is met.
+            }
+            catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+            {
+                return NotFound("The ability or tag no longer exists.");
+            }
         }
 
         return NoContent();
@@ -143,7 +163,15 @@ public class TagsController : ControllerBase
         if (link is not null)
         {
             _db.AbilityDefinitionTags.Remove(link);
-            await _db.SaveChangesAsync();
+
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Already detached by another request (e.g. a double-click) - the goal is met.
+            }
         }
 
         return NoContent();
@@ -170,7 +198,20 @@ public class TagsController : ControllerBase
         }
 
         _db.Tags.Remove(tag);
-        await _db.SaveChangesAsync();
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Already deleted by another request (e.g. a double-click) - the goal is met.
+        }
+        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+        {
+            // An ability picked this tag up between our check above and the delete.
+            return Conflict("This tag is still used by at least one ability and can't be deleted.");
+        }
 
         return NoContent();
     }

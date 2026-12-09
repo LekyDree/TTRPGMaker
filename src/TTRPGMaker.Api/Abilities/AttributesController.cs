@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Auth;
+using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -74,7 +75,7 @@ public class AttributesController : ControllerBase
 
         var formula = NormalizeFormula(request.Formula);
 
-        var validationError = ValidateRequest(request.Name, request.Description, formula);
+        var validationError = ValidateRequest(request.Name, request.Description, formula, request.DefaultValue);
         if (validationError is not null)
         {
             return BadRequest(validationError);
@@ -110,7 +111,16 @@ public class AttributesController : ControllerBase
         };
 
         _db.AttributeDefinitions.Add(attribute);
-        await _db.SaveChangesAsync();
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            // An identical request created this attribute between our name check and the insert.
+            return Conflict($"This ability already has an attribute named '{request.Name}'.");
+        }
 
         return CreatedAtAction(nameof(Get), new { abilityId, attributeId = attribute.Id }, AttributeResponse.From(attribute));
     }
@@ -186,7 +196,14 @@ public class AttributesController : ControllerBase
             return BadRequest(error);
         }
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict("The list changed while it was being reordered. Reload it and try again.");
+        }
 
         return attributes.OrderBy(a => a.DisplayOrder).Select(AttributeResponse.From).ToList();
     }
@@ -216,7 +233,17 @@ public class AttributesController : ControllerBase
             .ToListAsync();
         OrderingHelper.Renumber(remaining, (a, position) => a.DisplayOrder = position);
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another request changed these rows first. If the attribute is already gone
+            // (e.g. a double-click) the goal is met; otherwise the caller should retry.
+            var stillExists = await _db.AttributeDefinitions.AsNoTracking().AnyAsync(a => a.Id == attributeId);
+            return stillExists ? Conflict("The list changed while deleting. Please try again.") : NoContent();
+        }
 
         return NoContent();
     }
@@ -230,7 +257,7 @@ public class AttributesController : ControllerBase
     {
         var formula = NormalizeFormula(values.Formula);
 
-        var validationError = ValidateRequest(values.Name, values.Description, formula);
+        var validationError = ValidateRequest(values.Name, values.Description, formula, values.DefaultValue);
         if (validationError is not null)
         {
             return BadRequest(validationError);
@@ -270,7 +297,19 @@ public class AttributesController : ControllerBase
         attribute.Formula = formula;
         attribute.IsDisplayedInCard = values.IsDisplayedInCard;
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Deleted by another request between loading it and saving.
+            return NotFound();
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            return Conflict($"This ability already has an attribute named '{values.Name}'.");
+        }
 
         return AttributeResponse.From(attribute);
     }
@@ -290,35 +329,32 @@ public class AttributesController : ControllerBase
             .FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityId == abilityId && a.Ability.OwnerId == userId);
     }
 
-    /// <summary>
-    /// Reads a property's maximum length from the EF model - i.e. the
-    /// HasMaxLength(...) in AttributeDefinitionConfiguration - so that value
-    /// is defined in exactly one place. Null means no limit is configured.
-    /// </summary>
-    private int? GetMaxLength(string propertyName) =>
-        _db.Model.FindEntityType(typeof(AttributeDefinition))?.FindProperty(propertyName)?.GetMaxLength();
-
     /// <summary>A blank formula means "no formula" - store null rather than an empty string that would make the attribute formula-driven.</summary>
     private static string? NormalizeFormula(string? formula) =>
         string.IsNullOrWhiteSpace(formula) ? null : formula;
 
     /// <summary>
-    /// Shared validation for create/update: required name, a description
-    /// that fits its column, and if a formula is present, it must parse.
-    /// (The default value is checked separately by AttributeValueRules,
-    /// since what's valid depends on the attribute's type.)
+    /// Shared validation for create/update: a name is required, every text
+    /// field must fit its column (limits come from the EF configuration) and
+    /// contain no null characters, and a formula must parse. (Whether the
+    /// default value suits the attribute's type is checked separately by
+    /// AttributeValueRules.)
     /// </summary>
-    private string? ValidateRequest(string? name, string? description, string? formula)
+    private string? ValidateRequest(string? name, string? description, string? formula, string? defaultValue)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             return "Name is required.";
         }
 
-        var maxDescriptionLength = GetMaxLength(nameof(AttributeDefinition.Description));
-        if (maxDescriptionLength is not null && description is not null && description.Length > maxDescriptionLength)
+        var textError = FieldValidation.FirstError(
+            FieldValidation.CheckText<AttributeDefinition>(_db, nameof(AttributeDefinition.Name), name, "Name"),
+            FieldValidation.CheckText<AttributeDefinition>(_db, nameof(AttributeDefinition.Description), description, "Description"),
+            FieldValidation.CheckText<AttributeDefinition>(_db, nameof(AttributeDefinition.Formula), formula, "Formula"),
+            FieldValidation.CheckText<AttributeDefinition>(_db, nameof(AttributeDefinition.DefaultValue), defaultValue, "Default value"));
+        if (textError is not null)
         {
-            return $"Description can be at most {maxDescriptionLength} characters.";
+            return textError;
         }
 
         if (formula is not null)

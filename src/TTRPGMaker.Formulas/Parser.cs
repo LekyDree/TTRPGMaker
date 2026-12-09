@@ -28,8 +28,27 @@ namespace TTRPGMaker.Formulas;
 /// </summary>
 public sealed class Parser
 {
+    /// <summary>
+    /// The most levels of parentheses, "not", minus signs, function calls and
+    /// if/then/else that can sit inside one another. Parsing is recursive, so
+    /// without a limit a formula like "((((((...1...))))))" with enough
+    /// brackets overflows the stack - which kills the whole process, and
+    /// can't be caught as an exception. Real formulas nest a handful of
+    /// levels; this leaves a very wide margin.
+    /// </summary>
+    public const int MaxNestingDepth = 64;
+
+    /// <summary>
+    /// The deepest the finished tree may be. A long chain like "1 + 1 + 1 + ..."
+    /// is parsed in a loop (so it doesn't hit <see cref="MaxNestingDepth"/>)
+    /// but still produces a deep tree, which the evaluator and dependency
+    /// extractor walk recursively - so it needs its own limit.
+    /// </summary>
+    public const int MaxTreeDepth = 128;
+
     private readonly List<Token> _tokens;
     private int _pos;
+    private int _nesting;
 
     public Parser(List<Token> tokens)
     {
@@ -53,6 +72,7 @@ public sealed class Parser
                 Current.Position);
         }
 
+        CheckTreeDepth(expr);
         return expr;
     }
 
@@ -91,7 +111,77 @@ public sealed class Parser
 
     // ----- Precedence levels, loosest to tightest -----
 
-    private AstNode ParseExpression() => ParseOr();
+    private AstNode ParseExpression()
+    {
+        EnterNesting();
+        var result = ParseOr();
+        _nesting--;
+        return result;
+    }
+
+    /// <summary>
+    /// Called each time the parser goes one level deeper (into brackets, a
+    /// function argument, an if/then/else branch, or after a "not" / minus
+    /// sign). A parser is single-use, so when this throws we don't need to
+    /// unwind the counter.
+    /// </summary>
+    private void EnterNesting()
+    {
+        if (++_nesting > MaxNestingDepth)
+        {
+            throw new FormulaException(
+                $"This formula is nested too deeply - more than {MaxNestingDepth} levels of brackets, " +
+                "'not', minus signs or if/then/else inside each other. " +
+                "Try splitting it into smaller steps across more than one attribute.",
+                Current.Position);
+        }
+    }
+
+    /// <summary>
+    /// Rejects trees deeper than <see cref="MaxTreeDepth"/>. Measured with an
+    /// explicit stack rather than recursion, so checking a pathological
+    /// formula can't itself overflow the call stack.
+    /// </summary>
+    private static void CheckTreeDepth(AstNode root)
+    {
+        var pending = new Stack<(AstNode Node, int Depth)>();
+        pending.Push((root, 1));
+
+        while (pending.Count > 0)
+        {
+            var (node, depth) = pending.Pop();
+
+            if (depth > MaxTreeDepth)
+            {
+                throw new FormulaException(
+                    $"This formula chains or nests more than {MaxTreeDepth} operations deep, which is too many to " +
+                    "evaluate safely. Try splitting it into smaller steps across more than one attribute.",
+                    node.Position);
+            }
+
+            switch (node)
+            {
+                case BinaryOp binary:
+                    pending.Push((binary.Left, depth + 1));
+                    pending.Push((binary.Right, depth + 1));
+                    break;
+                case UnaryOp unary:
+                    pending.Push((unary.Operand, depth + 1));
+                    break;
+                case FunctionCall call:
+                    foreach (var argument in call.Arguments)
+                    {
+                        pending.Push((argument, depth + 1));
+                    }
+                    break;
+                case IfExpression conditional:
+                    pending.Push((conditional.Condition, depth + 1));
+                    pending.Push((conditional.Then, depth + 1));
+                    pending.Push((conditional.Else, depth + 1));
+                    break;
+            }
+        }
+    }
 
     /// <summary>Level 1: <c>a or b or c</c> - left-associative.</summary>
     private AstNode ParseOr()
@@ -133,7 +223,9 @@ public sealed class Parser
         if (Check(TokenType.Not))
         {
             var opToken = Advance();
+            EnterNesting();
             var operand = ParseNot();
+            _nesting--;
             return new UnaryOp(opToken.Type, operand) { Position = opToken.Position };
         }
 
@@ -204,7 +296,9 @@ public sealed class Parser
         if (Check(TokenType.Minus))
         {
             var opToken = Advance();
+            EnterNesting();
             var operand = ParseUnary();
+            _nesting--;
             return new UnaryOp(opToken.Type, operand) { Position = opToken.Position };
         }
 

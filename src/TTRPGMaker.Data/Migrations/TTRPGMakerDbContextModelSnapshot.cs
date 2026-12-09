@@ -839,7 +839,10 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasIndex("Username")
                         .IsUnique();
 
-                    b.ToTable("Users");
+                    b.ToTable("Users", t =>
+                        {
+                            t.HasCheckConstraint("CK_Users_Email_Lowercase", "\"Email\" = lower(\"Email\")");
+                        });
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AbilityDefinition", b =>

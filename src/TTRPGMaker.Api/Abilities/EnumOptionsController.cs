@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Auth;
+using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -69,6 +70,12 @@ public class EnumOptionsController : ControllerBase
             return BadRequest("Value is required.");
         }
 
+        var textError = FieldValidation.CheckText<EnumOption>(_db, nameof(EnumOption.Value), request.Value, "Value");
+        if (textError is not null)
+        {
+            return BadRequest(textError);
+        }
+
         var duplicate = await _db.EnumOptions.AnyAsync(o =>
             o.AttributeId == attributeId && o.Value.ToLower() == request.Value.ToLower());
         if (duplicate)
@@ -97,7 +104,18 @@ public class EnumOptionsController : ControllerBase
             attribute.DefaultValue = option.Value;
         }
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return NotFound(); // The attribute was deleted by another request mid-way.
+        }
+        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+        {
+            return NotFound(); // Same: the attribute no longer exists.
+        }
 
         return CreatedAtAction(nameof(List), new { attributeId }, EnumOptionResponse.From(option));
     }
@@ -122,6 +140,12 @@ public class EnumOptionsController : ControllerBase
             return BadRequest("Value is required.");
         }
 
+        var textError = FieldValidation.CheckText<EnumOption>(_db, nameof(EnumOption.Value), request.Value, "Value");
+        if (textError is not null)
+        {
+            return BadRequest(textError);
+        }
+
         var duplicate = await _db.EnumOptions.AnyAsync(o =>
             o.AttributeId == attributeId && o.Id != id && o.Value.ToLower() == request.Value.ToLower());
         if (duplicate)
@@ -137,7 +161,14 @@ public class EnumOptionsController : ControllerBase
 
         option.Value = request.Value;
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return NotFound(); // Deleted by another request between loading it and saving.
+        }
 
         return EnumOptionResponse.From(option);
     }
@@ -164,7 +195,14 @@ public class EnumOptionsController : ControllerBase
             return BadRequest(error);
         }
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict("The list changed while it was being reordered. Reload it and try again.");
+        }
 
         return options.OrderBy(o => o.DisplayOrder).Select(EnumOptionResponse.From).ToList();
     }
@@ -203,7 +241,17 @@ public class EnumOptionsController : ControllerBase
             attribute.DefaultValue = remaining.FirstOrDefault()?.Value;
         }
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another request changed these rows first. If the option is already gone
+            // (e.g. a double-click) the goal is met; otherwise the caller should retry.
+            var stillExists = await _db.EnumOptions.AsNoTracking().AnyAsync(o => o.Id == id);
+            return stillExists ? Conflict("The list changed while deleting. Please try again.") : NoContent();
+        }
 
         return NoContent();
     }
