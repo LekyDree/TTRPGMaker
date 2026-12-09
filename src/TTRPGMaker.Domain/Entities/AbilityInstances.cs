@@ -66,6 +66,9 @@ public class AttributeInstance
     /// <summary>Copied from the definition at snapshot time.</summary>
     public required string Name { get; set; }
 
+    /// <summary>Copied from the definition at snapshot time, like the rest of the attribute's shape.</summary>
+    public string? Description { get; set; }
+
     public AttributeType Type { get; set; }
 
     /// <summary>

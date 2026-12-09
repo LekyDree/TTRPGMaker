@@ -8,7 +8,8 @@ public sealed record AttributeValues(
     AttributeType Type,
     string? DefaultValue,
     string? Formula,
-    bool IsDisplayedInCard);
+    bool IsDisplayedInCard,
+    string? Description);
 
 /// <summary>
 /// Turns a PATCH body plus the attribute's current values into the complete
@@ -17,7 +18,7 @@ public sealed record AttributeValues(
 /// </summary>
 public static class AttributePatching
 {
-    public static readonly string[] Fields = { "name", "type", "defaultValue", "formula", "isDisplayedInCard" };
+    public static readonly string[] Fields = { "name", "description", "type", "defaultValue", "formula", "isDisplayedInCard" };
 
     /// <summary>Returns the merged values, or null with an error message if a field is invalid.</summary>
     public static AttributeValues? Merge(AttributeValues current, PatchBody patch, out string? error)
@@ -27,11 +28,17 @@ public static class AttributePatching
         var defaultValue = current.DefaultValue;
         var formula = current.Formula;
         var isDisplayedInCard = current.IsDisplayedInCard;
+        var description = current.Description;
 
         if (patch.Has("name"))
         {
             if (!patch.TryGetString("name", allowNull: false, out var newName, out error)) return null;
             name = newName!;
+        }
+
+        if (patch.Has("description"))
+        {
+            if (!patch.TryGetString("description", allowNull: true, out description, out error)) return null;
         }
 
         if (patch.Has("type"))
@@ -69,6 +76,6 @@ public static class AttributePatching
         }
 
         error = null;
-        return new AttributeValues(name, type, defaultValue, formula, isDisplayedInCard);
+        return new AttributeValues(name, type, defaultValue, formula, isDisplayedInCard, description);
     }
 }

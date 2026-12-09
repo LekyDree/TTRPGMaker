@@ -72,6 +72,9 @@ public class AttributeDefinition
     /// <summary>Unique within the owning ability - this is what formulas reference (e.g. "Strength.Score").</summary>
     public required string Name { get; set; }
 
+    /// <summary>Optional help text explaining what this attribute is for.</summary>
+    public string? Description { get; set; }
+
     public AttributeType Type { get; set; }
 
     /// <summary>

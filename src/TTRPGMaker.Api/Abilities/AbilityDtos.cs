@@ -63,6 +63,7 @@ public class AbilityListQuery
 /// </summary>
 public record CreateAttributeRequest(
     string Name,
+    string? Description,
     [property: JsonRequired] AttributeType Type,
     string? DefaultValue,
     string? Formula,
@@ -71,6 +72,7 @@ public record CreateAttributeRequest(
 /// <summary>PUT replaces the whole attribute: every field must be present (null is fine for defaultValue and formula).</summary>
 public record UpdateAttributeRequest(
     [property: JsonRequired] string Name,
+    [property: JsonRequired] string? Description,
     [property: JsonRequired] AttributeType Type,
     [property: JsonRequired] string? DefaultValue,
     [property: JsonRequired] string? Formula,
@@ -80,6 +82,7 @@ public record AttributeResponse(
     Guid Id,
     Guid AbilityId,
     string Name,
+    string? Description,
     AttributeType Type,
     string? DefaultValue,
     string? Formula,
@@ -91,6 +94,7 @@ public record AttributeResponse(
         attribute.Id,
         attribute.AbilityId,
         attribute.Name,
+        attribute.Description,
         attribute.Type,
         attribute.DefaultValue,
         attribute.Formula,

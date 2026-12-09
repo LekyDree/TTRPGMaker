@@ -214,6 +214,10 @@ namespace TTRPGMaker.Data.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<string>("Description")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
                     b.Property<int>("DisplayOrder")
                         .HasColumnType("integer");
 
@@ -274,6 +278,10 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.Property<Guid>("AbilityInstanceId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
 
                     b.Property<int>("DisplayOrder")
                         .HasColumnType("integer");

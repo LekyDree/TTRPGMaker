@@ -74,15 +74,16 @@ public class AttributesController : ControllerBase
 
         var formula = NormalizeFormula(request.Formula);
 
-        var validationError = ValidateRequest(request.Name, formula);
+        var validationError = ValidateRequest(request.Name, request.Description, formula);
         if (validationError is not null)
         {
             return BadRequest(validationError);
         }
 
-        if (request.Type == AttributeType.Enum && formula is null && request.DefaultValue is not null)
+        // A new attribute has no enum options yet, so an Enum can't be given a default here.
+        if (!AttributeValueRules.TryResolveDefault(request.Type, formula, request.DefaultValue, new List<string>(), out var resolvedDefault, out var defaultError))
         {
-            return BadRequest("An Enum attribute can't have a default value until it has options. Add options first; the first one becomes the default.");
+            return BadRequest(defaultError);
         }
 
         var nameTaken = await _db.AttributeDefinitions.AnyAsync(a => a.AbilityId == abilityId && a.Name == request.Name);
@@ -100,8 +101,9 @@ public class AttributesController : ControllerBase
         {
             AbilityId = abilityId,
             Name = request.Name,
+            Description = request.Description,
             Type = request.Type,
-            DefaultValue = formula is null ? request.DefaultValue : null,
+            DefaultValue = resolvedDefault,
             Formula = formula,
             IsDisplayedInCard = request.IsDisplayedInCard,
             DisplayOrder = lastPosition + 1,
@@ -124,12 +126,12 @@ public class AttributesController : ControllerBase
         }
 
         return await ApplyUpdate(attribute, new AttributeValues(
-            request.Name, request.Type, request.DefaultValue, request.Formula, request.IsDisplayedInCard));
+            request.Name, request.Type, request.DefaultValue, request.Formula, request.IsDisplayedInCard, request.Description));
     }
 
     /// <summary>
     /// Partial update: only the fields present in the body change. Accepts
-    /// name, type, defaultValue, formula and isDisplayedInCard. Sending a
+    /// name, description, type, defaultValue, formula and isDisplayedInCard. Sending a
     /// field as null clears it (where allowed); leaving it out leaves it alone.
     /// </summary>
     [HttpPatch("{attributeId:guid}")]
@@ -148,7 +150,7 @@ public class AttributesController : ControllerBase
         }
 
         var current = new AttributeValues(
-            attribute.Name, attribute.Type, attribute.DefaultValue, attribute.Formula, attribute.IsDisplayedInCard);
+            attribute.Name, attribute.Type, attribute.DefaultValue, attribute.Formula, attribute.IsDisplayedInCard, attribute.Description);
 
         var merged = AttributePatching.Merge(current, patch, out var mergeError);
         if (merged is null)
@@ -228,7 +230,7 @@ public class AttributesController : ControllerBase
     {
         var formula = NormalizeFormula(values.Formula);
 
-        var validationError = ValidateRequest(values.Name, formula);
+        var validationError = ValidateRequest(values.Name, values.Description, formula);
         if (validationError is not null)
         {
             return BadRequest(validationError);
@@ -241,23 +243,18 @@ public class AttributesController : ControllerBase
             return Conflict($"This ability already has an attribute named '{values.Name}'.");
         }
 
-        // A formula fully determines the attribute's value when present, so
-        // DefaultValue only applies when there's no formula.
-        var newDefault = formula is null ? values.DefaultValue : null;
+        // Works out the default to store: none for formula attributes (the
+        // formula determines the value), "0" / "false" for Number / Boolean
+        // when blank, and for Enum the first option unless another is chosen.
+        // Number and Boolean defaults must be a real number / true or false.
+        var optionValues = attribute.EnumOptions
+            .OrderBy(o => o.DisplayOrder).ThenBy(o => o.Id)
+            .Select(o => o.Value)
+            .ToList();
 
-        if (values.Type == AttributeType.Enum && formula is null)
+        if (!AttributeValueRules.TryResolveDefault(values.Type, formula, values.DefaultValue, optionValues, out var newDefault, out var defaultError))
         {
-            var options = attribute.EnumOptions.OrderBy(o => o.DisplayOrder).ThenBy(o => o.Id).ToList();
-
-            if (newDefault is null)
-            {
-                // An Enum with options always has a default; fall back to the first.
-                newDefault = options.FirstOrDefault()?.Value;
-            }
-            else if (!options.Any(o => o.Value == newDefault))
-            {
-                return BadRequest($"'{newDefault}' isn't one of this attribute's options.");
-            }
+            return BadRequest(defaultError);
         }
 
         // Changing away from Enum removes its options.
@@ -267,6 +264,7 @@ public class AttributesController : ControllerBase
         }
 
         attribute.Name = values.Name;
+        attribute.Description = values.Description;
         attribute.Type = values.Type;
         attribute.DefaultValue = newDefault;
         attribute.Formula = formula;
@@ -292,22 +290,35 @@ public class AttributesController : ControllerBase
             .FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityId == abilityId && a.Ability.OwnerId == userId);
     }
 
+    /// <summary>
+    /// Reads a property's maximum length from the EF model - i.e. the
+    /// HasMaxLength(...) in AttributeDefinitionConfiguration - so that value
+    /// is defined in exactly one place. Null means no limit is configured.
+    /// </summary>
+    private int? GetMaxLength(string propertyName) =>
+        _db.Model.FindEntityType(typeof(AttributeDefinition))?.FindProperty(propertyName)?.GetMaxLength();
+
     /// <summary>A blank formula means "no formula" - store null rather than an empty string that would make the attribute formula-driven.</summary>
     private static string? NormalizeFormula(string? formula) =>
         string.IsNullOrWhiteSpace(formula) ? null : formula;
 
     /// <summary>
-    /// Shared validation for create/update: required name, and if a
-    /// formula is present, it must parse. (DefaultValue has no format to
-    /// validate here - it's a free-text field whose interpretation depends
-    /// on Type, and type-specific value validation is left for later
-    /// rather than duplicating the formula engine's type-checking here.)
+    /// Shared validation for create/update: required name, a description
+    /// that fits its column, and if a formula is present, it must parse.
+    /// (The default value is checked separately by AttributeValueRules,
+    /// since what's valid depends on the attribute's type.)
     /// </summary>
-    private static string? ValidateRequest(string? name, string? formula)
+    private string? ValidateRequest(string? name, string? description, string? formula)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             return "Name is required.";
+        }
+
+        var maxDescriptionLength = GetMaxLength(nameof(AttributeDefinition.Description));
+        if (maxDescriptionLength is not null && description is not null && description.Length > maxDescriptionLength)
+        {
+            return $"Description can be at most {maxDescriptionLength} characters.";
         }
 
         if (formula is not null)

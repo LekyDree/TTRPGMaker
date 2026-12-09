@@ -46,6 +46,7 @@ public class AttributeDefinitionConfiguration : IEntityTypeConfiguration<Attribu
         builder.Property(a => a.Id).HasDefaultValueSql("gen_random_uuid()");
 
         builder.Property(a => a.Name).IsRequired().HasMaxLength(100);
+        builder.Property(a => a.Description).HasMaxLength(2000);
         builder.Property(a => a.DefaultValue).HasMaxLength(1000);
         builder.Property(a => a.Formula).HasMaxLength(2000);
 
