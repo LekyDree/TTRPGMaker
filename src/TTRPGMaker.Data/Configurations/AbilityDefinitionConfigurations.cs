@@ -35,6 +35,11 @@ public class AbilityDefinitionConfiguration : IEntityTypeConfiguration<AbilityDe
             .WithMany(p => p.AbilityDefinitions)
             .HasForeignKey(a => a.PackageId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        // Ability names are unique within a package. Postgres treats NULLs as
+        // distinct in a unique index, so abilities with no package (the
+        // personal library) can still share names freely.
+        builder.HasIndex(a => new { a.PackageId, a.Name }).IsUnique();
     }
 }
 

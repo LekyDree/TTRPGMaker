@@ -58,7 +58,8 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasIndex("OwnerId");
 
-                    b.HasIndex("PackageId");
+                    b.HasIndex("PackageId", "Name")
+                        .IsUnique();
 
                     b.ToTable("AbilityDefinitions");
                 });
@@ -657,7 +658,8 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("OwnerId");
+                    b.HasIndex("OwnerId", "Name")
+                        .IsUnique();
 
                     b.ToTable("Packages");
                 });

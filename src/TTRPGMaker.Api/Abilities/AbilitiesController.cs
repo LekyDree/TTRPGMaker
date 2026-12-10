@@ -127,15 +127,41 @@ public class AbilitiesController : ControllerBase
 
         var userId = User.RequireUserId();
 
+        if (request.PackageId is { } packageId)
+        {
+            if (!await _db.Packages.AnyAsync(p => p.Id == packageId && p.OwnerId == userId))
+            {
+                return BadRequest("That package doesn't exist.");
+            }
+
+            if (await _db.AbilityDefinitions.AnyAsync(a => a.PackageId == packageId && a.Name == request.Name))
+            {
+                return Conflict(NameTaken(request.Name));
+            }
+        }
+
         var ability = new AbilityDefinition
         {
             OwnerId = userId,
+            PackageId = request.PackageId,
             Name = request.Name,
             Description = request.Description,
         };
 
         _db.AbilityDefinitions.Add(ability);
-        await _db.SaveChangesAsync();
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            return Conflict(NameTaken(request.Name));
+        }
+        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+        {
+            return BadRequest("That package doesn't exist."); // deleted mid-request
+        }
 
         return CreatedAtAction(nameof(Get), new { id = ability.Id }, AbilityResponse.From(ability));
     }
@@ -166,6 +192,11 @@ public class AbilitiesController : ControllerBase
             return NotFound();
         }
 
+        if (await RenameClashes(ability, request.Name))
+        {
+            return Conflict(NameTaken(request.Name));
+        }
+
         ability.Name = request.Name;
         ability.Description = request.Description;
 
@@ -178,9 +209,21 @@ public class AbilitiesController : ControllerBase
             // Deleted by another request between loading it and saving.
             return NotFound();
         }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            return Conflict(NameTaken(request.Name));
+        }
 
         return AbilityResponse.From(ability);
     }
+
+    private static string NameTaken(string name) => $"This package already has an ability named '{name}'.";
+
+    /// <summary>If the ability is in a package and is being renamed, the new name must be free in that package.</summary>
+    private Task<bool> RenameClashes(AbilityDefinition ability, string newName) =>
+        ability.PackageId is { } packageId && newName != ability.Name
+            ? _db.AbilityDefinitions.AnyAsync(a => a.PackageId == packageId && a.Name == newName && a.Id != ability.Id)
+            : Task.FromResult(false);
 
     /// <summary>Length (from the EF configuration) and null-character checks for an ability's text fields.</summary>
     private string? ValidateText(string name, string? description) => FieldValidation.FirstError(
@@ -246,6 +289,11 @@ public class AbilitiesController : ControllerBase
             return BadRequest(textError);
         }
 
+        if (await RenameClashes(ability, name))
+        {
+            return Conflict(NameTaken(name));
+        }
+
         ability.Name = name;
         ability.Description = description;
 
@@ -258,12 +306,16 @@ public class AbilitiesController : ControllerBase
             // Deleted by another request between loading it and saving.
             return NotFound();
         }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            return Conflict(NameTaken(name));
+        }
 
         return AbilityResponse.From(ability);
     }
 
     [HttpDelete("{id}")]
-    public async Task<IActionResult> Delete(Guid id)
+    public async Task<IActionResult> Delete(Guid id, [FromQuery] bool removeFromDefaultCharacters = false)
     {
         var userId = User.RequireUserId();
 
@@ -281,6 +333,20 @@ public class AbilitiesController : ControllerBase
         if (inUse)
         {
             return Conflict("This ability can't be deleted while a character has it. Remove it from every character first.");
+        }
+
+        // Default-character entries disappear with the ability (cascade). The
+        // frontend should warn first, so we refuse until it says "continue".
+        if (!removeFromDefaultCharacters)
+        {
+            var entries = await DefaultCharacterUsages.FindEntries(_db, id);
+            if (entries.Count > 0)
+            {
+                return Conflict(new ConflictResponse(
+                    "UsedInDefaultCharacters",
+                    "This ability is used in one or more default characters. Deleting it removes it from them.",
+                    Usages: DefaultCharacterUsages.ToUsages(entries)));
+            }
         }
 
         _db.AbilityDefinitions.Remove(ability);

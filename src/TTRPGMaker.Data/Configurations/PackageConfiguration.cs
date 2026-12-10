@@ -25,6 +25,10 @@ public class PackageConfiguration : IEntityTypeConfiguration<Package>
             .WithMany(u => u.Packages)
             .HasForeignKey(p => p.OwnerId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        // Package names are unique per user (case-sensitive, like usernames).
+        // Ownerless frozen copies have a NULL OwnerId, so they're exempt.
+        builder.HasIndex(p => new { p.OwnerId, p.Name }).IsUnique();
     }
 }
 

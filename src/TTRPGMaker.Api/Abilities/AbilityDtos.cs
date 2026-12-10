@@ -5,7 +5,7 @@ namespace TTRPGMaker.Api.Abilities;
 
 // ----- Abilities -----
 
-public record CreateAbilityRequest(string Name, string? Description);
+public record CreateAbilityRequest(string Name, string? Description, Guid? PackageId = null);
 
 /// <summary>
 /// PUT replaces the whole resource, so every field must be present in the
@@ -54,6 +54,37 @@ public class AbilityListQuery
     /// <summary>If provided, only abilities with ALL of these tag names are returned.</summary>
     public List<string>? Tags { get; set; }
 }
+
+// ----- Moving and copying between the library and packages -----
+
+/// <summary>
+/// What to do with default-character entries that point at a replaced ability
+/// when a move replaces it. (Entries of the moved ability itself are always
+/// removed when it leaves its package.)
+/// </summary>
+public enum DefaultCharacterChoice
+{
+    /// <summary>Remove the entries.</summary>
+    Remove,
+
+    /// <summary>Point the entries at the ability that was moved in, keeping their place.</summary>
+    ReplaceWithMoved,
+}
+
+/// <summary>
+/// PackageId null means "move to the personal library". If the target package
+/// already has an ability with the same name the API answers 409 NameConflict;
+/// send again with ReplaceExisting = true to delete that ability and take its place.
+/// If default characters are affected the API answers 409 UsedInDefaultCharacters
+/// until DefaultCharacters says what to do.
+/// </summary>
+public record MoveAbilityRequest(
+    [property: JsonRequired] Guid? PackageId,
+    bool ReplaceExisting = false,
+    DefaultCharacterChoice? DefaultCharacters = null);
+
+/// <summary>PackageId null means "copy into the personal library".</summary>
+public record CopyAbilityRequest([property: JsonRequired] Guid? PackageId);
 
 // ----- Attributes -----
 

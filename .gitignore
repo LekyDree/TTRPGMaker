@@ -21,7 +21,6 @@ out/
 *.nupkg
 *.snupkg
 .nuget/
-packages/
 
 # Test results
 [Tt]est[Rr]esult*/
