@@ -3,7 +3,7 @@ namespace TTRPGMaker.Api.Abilities;
 public static class CopyNaming
 {
     /// <summary>
-    /// "X (copy)", then "X (copy 2)", "X (copy 3)"... whichever isn't in
+    /// "X Copy", then "X Copy 2", "X Copy 3"... whichever isn't in
     /// <paramref name="takenNames"/>. The base name is shortened (by characters,
     /// not UTF-16 units) so the result fits within <paramref name="maxLength"/>.
     /// </summary>
@@ -11,7 +11,7 @@ public static class CopyNaming
     {
         for (var n = 1; ; n++)
         {
-            var suffix = n == 1 ? " (copy)" : $" (copy {n})";
+            var suffix = n == 1 ? " Copy" : $" Copy {n}";
             var name = baseName + suffix;
 
             if (maxLength is { } max && name.EnumerateRunes().Count() > max)

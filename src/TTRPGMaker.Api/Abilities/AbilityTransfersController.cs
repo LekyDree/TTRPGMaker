@@ -127,9 +127,9 @@ public class AbilityTransfersController : ControllerBase
     }
 
     /// <summary>
-    /// Copies the ability (attributes, enum options and tags included). Where the
-    /// copy lands in a package that already has that name - always the case when
-    /// copying within the same package - it's named "X (copy)", "X (copy 2)", ...
+    /// Copies the ability (attributes, enum options and tags included). Copying
+    /// into the same package (or library) names it "X Copy", "X Copy 2", ... A
+    /// different package keeps the name, and a name clash there is handled like a move.
     /// </summary>
     [HttpPost("copy")]
     public async Task<ActionResult<AbilityResponse>> Copy(Guid id, CopyAbilityRequest request)
@@ -152,29 +152,52 @@ public class AbilityTransfersController : ControllerBase
         }
 
         var name = source.Name;
-        // Library copies of library abilities get a suffix too, so they can be told apart.
-        var needsSuffix = request.PackageId == source.PackageId && request.PackageId is null;
-        HashSet<string> taken;
+        var sameContainer = request.PackageId == source.PackageId;
+        AbilityDefinition? existing = null;
 
-        if (request.PackageId is { } package)
+        if (sameContainer)
         {
-            taken = (await _db.AbilityDefinitions.Where(a => a.PackageId == package).Select(a => a.Name).ToListAsync()).ToHashSet();
-            needsSuffix = taken.Contains(name);
-        }
-        else
-        {
-            taken = (await _db.AbilityDefinitions.Where(a => a.OwnerId == userId && a.PackageId == null).Select(a => a.Name).ToListAsync()).ToHashSet();
-        }
-
-        if (needsSuffix)
-        {
+            // Copying next to the original: add "Copy" to the name.
+            var taken = (await _db.AbilityDefinitions
+                .Where(a => a.OwnerId == userId && a.PackageId == request.PackageId)
+                .Select(a => a.Name).ToListAsync()).ToHashSet();
             name = CopyNaming.UniqueCopyName(source.Name, taken, FieldValidation.MaxLength<AbilityDefinition>(_db, nameof(AbilityDefinition.Name)));
+        }
+        else if (request.PackageId is { } target)
+        {
+            existing = await _db.AbilityDefinitions.FirstOrDefaultAsync(a => a.PackageId == target && a.Name == name);
+
+            if (existing is not null && !request.ReplaceExisting)
+            {
+                return Conflict(new ConflictResponse("NameConflict",
+                    $"The target package already has an ability named '{name}'.", existing.Id));
+            }
+
+            if (existing is not null && await _db.AbilityInstances.AnyAsync(i => i.SourceId == existing.Id))
+            {
+                return Conflict(new ConflictResponse("AbilityInUse",
+                    $"'{existing.Name}' can't be replaced while a character has it.", existing.Id));
+            }
+        }
+
+        var replacedEntries = existing is null
+            ? new List<DefaultCharacterAbility>()
+            : await DefaultCharacterUsages.FindEntries(_db, existing.Id);
+
+        if (replacedEntries.Count > 0 && request.DefaultCharacters is null)
+        {
+            return Conflict(new ConflictResponse("UsedInDefaultCharacters",
+                "The ability to be replaced is used in one or more default characters. " +
+                "Resend with 'defaultCharacters' set to 'Remove' or 'ReplaceWithMoved' to continue.",
+                existing!.Id,
+                DefaultCharacterUsages.ToUsages(replacedEntries)));
         }
 
         var copy = new AbilityDefinition
         {
             OwnerId = userId,
-            PackageId = request.PackageId,
+            // Saved without a package first when replacing, so it can't clash with the ability being replaced.
+            PackageId = existing is null ? request.PackageId : null,
             Name = name,
             Description = source.Description,
             Attributes = source.Attributes.Select(at => new AttributeDefinition
@@ -198,17 +221,39 @@ public class AbilityTransfersController : ControllerBase
             await _db.SaveChangesAsync(); // the database assigns copy.Id
 
             _db.AbilityLineages.Add(new AbilityLineage { ChildId = copy.Id, ParentId = source.Id });
-            await _db.SaveChangesAsync();
 
+            if (existing is not null)
+            {
+                if (request.DefaultCharacters == DefaultCharacterChoice.ReplaceWithMoved)
+                {
+                    foreach (var entry in replacedEntries)
+                    {
+                        entry.AbilityId = copy.Id;
+                    }
+                }
+                else
+                {
+                    _db.DefaultCharacterAbilities.RemoveRange(replacedEntries);
+                }
+
+                await _db.SaveChangesAsync();
+
+                _db.AbilityDefinitions.Remove(existing);
+                await _db.SaveChangesAsync();
+
+                copy.PackageId = request.PackageId;
+            }
+
+            await _db.SaveChangesAsync();
             await transaction.CommitAsync();
         }
-        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation() || ex.IsForeignKeyViolation())
         {
+            // A name was taken, or the package/tag/ability was deleted or picked up, mid-request.
             return Conflict(new ConflictResponse("Changed", "Something changed while copying. Please try again."));
         }
-        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+        catch (DbUpdateConcurrencyException)
         {
-            // The package, or a tag, was deleted mid-request.
             return Conflict(new ConflictResponse("Changed", "Something changed while copying. Please try again."));
         }
 

@@ -83,8 +83,17 @@ public record MoveAbilityRequest(
     bool ReplaceExisting = false,
     DefaultCharacterChoice? DefaultCharacters = null);
 
-/// <summary>PackageId null means "copy into the personal library".</summary>
-public record CopyAbilityRequest([property: JsonRequired] Guid? PackageId);
+/// <summary>
+/// PackageId null means "copy into the personal library". Copying into the
+/// ability's own package or library adds "Copy" to the name. Copying into a
+/// different package keeps the name; if that package already has the name the
+/// API answers 409 NameConflict, exactly like a move (send ReplaceExisting to
+/// replace it, and DefaultCharacters if it's used in default characters).
+/// </summary>
+public record CopyAbilityRequest(
+    [property: JsonRequired] Guid? PackageId,
+    bool ReplaceExisting = false,
+    DefaultCharacterChoice? DefaultCharacters = null);
 
 // ----- Attributes -----
 
