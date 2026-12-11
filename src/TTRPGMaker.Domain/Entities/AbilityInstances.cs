@@ -6,15 +6,19 @@ namespace TTRPGMaker.Domain;
 /// moment the ability is added to the character - editing the original
 /// definition afterward has no effect on this instance.
 ///
-/// Always belongs to exactly one <see cref="CharacterCategory"/> (every
-/// ability on a character sheet must be categorized).
+/// Belongs to a <see cref="Character"/>, and optionally to one of that
+/// character's <see cref="CharacterCategory"/>s (null means uncategorized).
 /// </summary>
 public class AbilityInstance
 {
     public Guid Id { get; set; }
 
-    public Guid CategoryId { get; set; }
-    public CharacterCategory Category { get; set; } = null!;
+    public Guid CharacterId { get; set; }
+    public Character Character { get; set; } = null!;
+
+    /// <summary>The category this ability is in, or null if it's uncategorized.</summary>
+    public Guid? CategoryId { get; set; }
+    public CharacterCategory? Category { get; set; }
 
     /// <summary>
     /// Soft reference back to the definition this was copied from, if any
@@ -36,6 +40,7 @@ public class AbilityInstance
 
     public string? Description { get; set; }
 
+    /// <summary>Position within its category, or within the character's uncategorized abilities.</summary>
     public int DisplayOrder { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }

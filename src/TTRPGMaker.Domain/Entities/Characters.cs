@@ -39,6 +39,9 @@ public class Character : IHasUpdatedAt
 
     public ICollection<CharacterCategory> Categories { get; set; } = new List<CharacterCategory>();
 
+    /// <summary>Every ability on this character, categorized or not.</summary>
+    public ICollection<AbilityInstance> Abilities { get; set; } = new List<AbilityInstance>();
+
     /// <summary>Other users this character has been shared with.</summary>
     public ICollection<CharacterShare> Shares { get; set; } = new List<CharacterShare>();
 
@@ -48,9 +51,9 @@ public class Character : IHasUpdatedAt
 
 /// <summary>
 /// A category of abilities on a character's sheet - e.g. "Stats",
-/// "Combat", "Resources". Every <see cref="AbilityInstance"/> on a
-/// character must belong to exactly one of these; a character always has
-/// at least one category.
+/// "Combat", "Resources". An <see cref="AbilityInstance"/> is in at most
+/// one of these (it can also be uncategorized), and a character can have
+/// zero categories.
 /// </summary>
 public class CharacterCategory
 {

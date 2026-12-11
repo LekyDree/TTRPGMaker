@@ -14,6 +14,9 @@ public class DefaultCharacterConfiguration : IEntityTypeConfiguration<DefaultCha
         builder.Property(d => d.Name).IsRequired().HasMaxLength(100);
         builder.Property(d => d.Description).HasMaxLength(2000);
 
+        // Template names are unique within a package (case-sensitive).
+        builder.HasIndex(d => new { d.PackageId, d.Name }).IsUnique();
+
         builder.HasOne(d => d.Package)
             .WithMany(p => p.DefaultCharacters)
             .HasForeignKey(d => d.PackageId)
@@ -30,6 +33,9 @@ public class DefaultCharacterCategoryConfiguration : IEntityTypeConfiguration<De
 
         builder.Property(c => c.Name).IsRequired().HasMaxLength(100);
 
+        // Category names are unique within a template (case-sensitive).
+        builder.HasIndex(c => new { c.DefaultCharacterId, c.Name }).IsUnique();
+
         builder.HasOne(c => c.DefaultCharacter)
             .WithMany(d => d.Categories)
             .HasForeignKey(c => c.DefaultCharacterId)
@@ -44,9 +50,20 @@ public class DefaultCharacterAbilityConfiguration : IEntityTypeConfiguration<Def
         builder.HasKey(a => a.Id);
         builder.Property(a => a.Id).HasDefaultValueSql("gen_random_uuid()");
 
+        // An ability appears at most once per template.
+        builder.HasIndex(a => new { a.DefaultCharacterId, a.AbilityId }).IsUnique();
+
+        builder.HasOne(a => a.DefaultCharacter)
+            .WithMany(d => d.Abilities)
+            .HasForeignKey(a => a.DefaultCharacterId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Optional: null means uncategorized. Deleting a category removes
+        // the entries in it from the template.
         builder.HasOne(a => a.Category)
             .WithMany(c => c.Abilities)
             .HasForeignKey(a => a.CategoryId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Cascade);
 
         // If the underlying ability definition is deleted, remove it from

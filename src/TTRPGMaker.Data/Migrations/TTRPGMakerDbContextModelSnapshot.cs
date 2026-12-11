@@ -86,7 +86,10 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("uuid")
                         .HasDefaultValueSql("gen_random_uuid()");
 
-                    b.Property<Guid>("CategoryId")
+                    b.Property<Guid?>("CategoryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CharacterId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset>("CreatedAt")
@@ -112,6 +115,8 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CategoryId");
+
+                    b.HasIndex("CharacterId");
 
                     b.HasIndex("SourceId");
 
@@ -522,7 +527,8 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("PackageId");
+                    b.HasIndex("PackageId", "Name")
+                        .IsUnique();
 
                     b.ToTable("DefaultCharacters");
                 });
@@ -537,7 +543,10 @@ namespace TTRPGMaker.Data.Migrations
                     b.Property<Guid>("AbilityId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("CategoryId")
+                    b.Property<Guid?>("CategoryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DefaultCharacterId")
                         .HasColumnType("uuid");
 
                     b.Property<int>("DisplayOrder")
@@ -548,6 +557,9 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasIndex("AbilityId");
 
                     b.HasIndex("CategoryId");
+
+                    b.HasIndex("DefaultCharacterId", "AbilityId")
+                        .IsUnique();
 
                     b.ToTable("DefaultCharacterAbilities");
                 });
@@ -572,7 +584,8 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("DefaultCharacterId");
+                    b.HasIndex("DefaultCharacterId", "Name")
+                        .IsUnique();
 
                     b.ToTable("DefaultCharacterCategories");
                 });
@@ -888,6 +901,11 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.CharacterCategory", "Category")
                         .WithMany("Abilities")
                         .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("TTRPGMaker.Domain.Character", "Character")
+                        .WithMany("Abilities")
+                        .HasForeignKey("CharacterId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
@@ -897,6 +915,8 @@ namespace TTRPGMaker.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Category");
+
+                    b.Navigation("Character");
 
                     b.Navigation("Source");
                 });
@@ -1093,12 +1113,19 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.DefaultCharacterCategory", "Category")
                         .WithMany("Abilities")
                         .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("TTRPGMaker.Domain.DefaultCharacter", "DefaultCharacter")
+                        .WithMany("Abilities")
+                        .HasForeignKey("DefaultCharacterId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.Navigation("Ability");
 
                     b.Navigation("Category");
+
+                    b.Navigation("DefaultCharacter");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.DefaultCharacterCategory", b =>
@@ -1227,6 +1254,8 @@ namespace TTRPGMaker.Data.Migrations
 
             modelBuilder.Entity("TTRPGMaker.Domain.Character", b =>
                 {
+                    b.Navigation("Abilities");
+
                     b.Navigation("Categories");
 
                     b.Navigation("Posting");
@@ -1246,6 +1275,8 @@ namespace TTRPGMaker.Data.Migrations
 
             modelBuilder.Entity("TTRPGMaker.Domain.DefaultCharacter", b =>
                 {
+                    b.Navigation("Abilities");
+
                     b.Navigation("Categories");
                 });
 

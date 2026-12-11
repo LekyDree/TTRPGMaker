@@ -16,11 +16,17 @@ public class AbilityInstanceConfiguration : IEntityTypeConfiguration<AbilityInst
 
         builder.Property(a => a.CreatedAt).HasDefaultValueSql("now()");
 
-        // Every ability instance must belong to a category - this is the
-        // non-nullable FK that enforces "no ability without a category".
+        builder.HasOne(a => a.Character)
+            .WithMany(c => c.Abilities)
+            .HasForeignKey(a => a.CharacterId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Optional: null means uncategorized. Deleting a category deletes
+        // the abilities in it, matching default-character templates.
         builder.HasOne(a => a.Category)
             .WithMany(c => c.Abilities)
             .HasForeignKey(a => a.CategoryId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Cascade);
 
         // Soft reference to the definition this was copied from - but

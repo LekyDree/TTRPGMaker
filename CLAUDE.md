@@ -1,0 +1,156 @@
+# TTRPGMaker - Project Handoff (v2)
+
+This supersedes the original handoff. Where the two disagree, this one is current.
+
+## What this is
+
+A website for building custom tabletop RPGs and characters. Almost everything on a character sheet (stats, resources, combat actions, rules like size or breathing) is an **ability**: a named, described thing with typed **attributes**. Attributes are plain values or **formulas** that reference other attributes (`this.X` on the same ability, or `AbilityName.X` on another). Users build **packages** (ability libraries plus default character templates), create characters from them, and publish and share abilities, packages and characters on a community page where others can copy them into their own work.
+
+## Stack
+
+- Backend: ASP.NET Core (.NET 8), C#
+- Database: PostgreSQL via EF Core + Npgsql (local native Windows install, no Docker)
+- Frontend: React + Tailwind (NOT started)
+- Formula language: custom lexer / parser / evaluator
+- Auth: hand-rolled (BCrypt + JWT + DB-backed refresh tokens). Not ASP.NET Identity.
+
+## Working agreement with the developer
+
+- The developer runs and tests on their own Windows machine (API at `http://localhost:5063`, tested in Postman). The project lives in `C:\Code\TTRPGMaker`, with git set up.
+- They want the API properly RESTful. Complexity is fine: "simplicity is never a concern, I want the final product to match my vision."
+- **Ask before coding** when a product decision is not 100% certain, so large amounts of code are not regenerated. The developer has explicitly invited questions.
+- Run `dotnet build` and the tests before saying something is done.
+- `dotnet ef database update` can be run without asking. Keep the number of migrations low: add one migration per feature, after all of that feature's code changes are done, then apply it. Still ask before anything else destructive against the local database.
+- **Never print or paste `src/TTRPGMaker.Api/appsettings.Development.json`** (JWT signing key and DB password). It is gitignored. Do not commit it.
+- Do not tell the developer a bug is fixed unless it was built or run. Past incidents: I wrongly blamed a reserved word for a 400 that was really a missing `JsonStringEnumConverter`, and an EF `OrderBy` on a projected record failed at runtime where a stub check could not see it.
+
+## Solution structure
+
+```
+TTRPGMaker.sln
+src/
+  TTRPGMaker.Domain/    entities, enums, shared interfaces (no external deps)
+  TTRPGMaker.Formulas/  formula engine (lexer, parser, evaluator) - COMPLETE
+  TTRPGMaker.Data/      EF Core DbContext + IEntityTypeConfiguration classes + migrations
+  TTRPGMaker.Api/       ASP.NET Core Web API
+    Auth/               AuthController, AuthDtos, TokenService, ClaimsPrincipalExtensions
+    Abilities/          abilities, attributes, enum options, tags, move/copy, helpers
+    Packages/           PackagesController, PackageDtos
+    Common/             FieldValidation, DbErrors, EmailAddresses, ConflictResponse
+tests/TTRPGMaker.Tests/ xunit (formula tests incl. Formulas/ParserLimitsTests.cs)
+playground/Scratch/     throwaway console app
+```
+
+Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, which clashes with `System.Attribute`). Entities live in `src/TTRPGMaker.Domain/Entities/` (`User.cs`, `Package.cs`, `AbilityDefinitions.cs`, `DefaultCharacters.cs`, `Characters.cs`, `AbilityInstances.cs`, `Postings.cs` and so on). EF configs live in `src/TTRPGMaker.Data/Configurations/`, one `IEntityTypeConfiguration<T>` per entity, applied by `ApplyConfigurationsFromAssembly`.
+
+## Core data model decisions
+
+- **Definition vs Instance, copy-on-add.** `AbilityDefinition` / `AttributeDefinition` are templates. Adding an ability to a character creates an independent snapshot (`AbilityInstance` / `AttributeInstance`). Editing a definition never changes existing instances. `AbilityInstance.SourceId` is a soft reference back to its definition and the FK is **Restrict**: a definition that characters use cannot be deleted.
+- **Categories are optional.** Characters and default characters can have zero categories, and an ability can be uncategorized (`CategoryId` null). `AbilityInstance` has a required `CharacterId` and a nullable `CategoryId`; `DefaultCharacterAbility` has a required `DefaultCharacterId` and a nullable `CategoryId`. Ordering is per group: each category, and the uncategorized abilities. Deleting a category cascades to the abilities/entries in it.
+- **Default characters live in packages.** A package has one or more `DefaultCharacter` templates, each with categories and starting abilities. `DefaultCharacterAbility.AbilityId` is a **Cascade** FK: deleting an ability removes it from default characters.
+- **Attribute types:** Number, String, Boolean, Enum. Enum options are separate tables (`EnumOptions` for definitions, `EnumInstanceOptions` for instances, which the character owner can edit independently).
+- **Formulas can produce any of the four types.** A formula fully determines its attribute's value: no manual editing when one is present. `AttributeInstance.Value` holds the current value (user-edited, or the last computed result when a formula exists).
+- **Character sharing:** `CharacterShare` join table, `View` / `Edit` permission.
+- No PDF export planned.
+
+### Ownership, publishing and community (designed and in the schema, endpoints not built)
+
+- Owned content has `OwnerId`. A row with **`OwnerId == null` is a frozen, ownerless copy** that only a Posting points to. This applies to `AbilityDefinition`, `Package` and `Character`.
+- Postings: `AbilityPosting`, `PackagePosting`, `CharacterPosting` have `PublisherId` (**SetNull** on user delete) and `Status` (Active). Everything posted is public. There is no "IsPublished" flag: a posting existing is what means published.
+- Likes: `AbilityLike`, `PackageLike`, `CharacterLike` are existence rows. Like counts are derived by counting rows.
+- Lineage: `AbilityLineage`, `PackageLineage`, `CharacterLineage` are `Id`, `ChildId`, `ParentId` with indexes and **no foreign keys**, never touched by deletes. Download counts are derived by counting lineage rows by `ParentId`. Every copy, upload or download creates a lineage edge. Copying a package does not create per-ability lineage. Pruning dead leaf lineage rows is application-side and NOT implemented.
+- Users are **hard-deleted**.
+
+## Packages and abilities: current product rules
+
+- Package names are **unique per user**, case-sensitive like usernames. Unique index `(OwnerId, Name)` (ownerless copies have null `OwnerId`, so they are exempt).
+- Ability names are **unique within a package**: unique index `(PackageId, Name)`. Abilities with `PackageId == null` (the personal library) may share names.
+- An ability is either in the personal library (`PackageId` null) or in exactly one package.
+- Deleting a package **deletes its abilities**, and is blocked with a 409 if any character was made from the package or any character holds a copy of one of its abilities (`Character.PackageId` is Restrict, `AbilityInstance.SourceId` is Restrict). It cascades to default characters.
+- **Move** (`POST /api/abilities/{id}/move`, body `{ packageId, replaceExisting, defaultCharacters }`). `packageId: null` means the library.
+  - Name clash in the target package: **409 `NameConflict`** with `conflictingAbilityId`. Retry with `replaceExisting: true` to delete the clashing ability. That is blocked with 409 `AbilityInUse` if a character has it.
+  - Default-character entries of the moved ability are removed when it leaves its package. Entries of a replaced ability are removed or re-pointed. If any are affected, the API returns **409 `UsedInDefaultCharacters`** with a list of usages until the request sets `defaultCharacters` to `Remove` or `ReplaceWithMoved`. The frontend shows the warning and the replace/remove/cancel choice.
+- **Copy** (`POST /api/abilities/{id}/copy`, body `{ packageId, replaceExisting, defaultCharacters }`). Copies attributes, enum options and tags, and records an `AbilityLineage` edge.
+  - Same package (or library to library): the copy is named `"X Copy"`, then `"X Copy 2"`, `"X Copy 3"`... (`CopyNaming`).
+  - Different package, no name clash: the name is unchanged.
+  - Different package with a clash: the same `NameConflict` / `AbilityInUse` / `UsedInDefaultCharacters` flow as move, with `replaceExisting` and `defaultCharacters`.
+- **Delete ability** (`DELETE /api/abilities/{id}`): 409 if characters have it. 409 `UsedInDefaultCharacters` if it is in default characters, unless `?removeFromDefaultCharacters=true`.
+- 409 bodies for these flows use `ConflictResponse(Code, Message, ConflictingAbilityId?, Usages?)`, and the frontend branches on `Code`. Older ability-name conflicts return a plain string message.
+- `POST /api/abilities` accepts an optional `packageId`. Renaming (PUT/PATCH) checks for a clash in the ability's package.
+
+## API conventions (follow these in every new controller)
+
+- **Everything is scoped to the current user** via `User.RequireUserId()` (reads the `sub` claim). Another user's resource is a 404, never a 403.
+- **PUT is a strict full replace.** Request records use `[property: JsonRequired]`, so a missing field is a 400 (null is fine for nullable fields). **PATCH** takes a `JsonElement` body parsed by `PatchBody`, which distinguishes an omitted field from an explicit null and rejects unknown fields.
+- **Server-managed ordering.** `DisplayOrder` is never client-supplied. Create appends, delete renumbers to 1..n, and reordering is `PUT .../order` with `{ "ids": [...] }` (every id exactly once). Use `OrderingHelper`.
+- **Validation:** `FieldValidation.CheckText<TEntity>(db, propertyName, value, displayName)` reads `HasMaxLength` from the EF model (so limits are defined only in the entity configuration), rejects `\0`, and counts runes. Return a 400 with a clear message.
+- **No avoidable 500s.** Catch races: `DbErrors.IsUniqueViolation()` (23505) and `IsForeignKeyViolation()` (23503) on `DbUpdateException`, and `DbUpdateConcurrencyException`. Return 409, 404 or a no-op success as fits. Check preconditions up front for friendly messages, and catch the race too.
+- **Case-insensitive uniqueness trick:** normalize values to lowercase in code, add a check constraint requiring lowercase, then use a plain unique index. Tags use `CK_Tags_Name_Lowercase`, emails use `CK_Users_Email_Lowercase`. Usernames stay case-sensitive.
+- **Enums are stored as strings** and serialized as strings (`JsonStringEnumConverter` is registered via `AddControllers().AddJsonOptions`).
+- `gen_random_uuid()` and `now()` are Postgres-side defaults. `IHasUpdatedAt` entities (`Package`, `AbilityDefinition`, `Character`) get `UpdatedAt` set in the `SaveChanges` override.
+- **EF query gotcha:** do `OrderBy` / `Where` on the entity query *before* `Select` into a response record. Ordering on a constructed record cannot be translated (this broke `GET /api/packages` once). `PackagesController.ToResponses` shows the pattern.
+- Multi-step writes that must be atomic use `_db.Database.BeginTransactionAsync()` (see the move and copy endpoints). A column default can't be read back before save: save first, then use the generated `Id`.
+- Do not put secrets in code or chat.
+
+## Auth (done and tested)
+
+- Register and login (username or email) with BCrypt. Passwords are capped to bcrypt's 72-byte limit, and a login with no password is a clean 400.
+- JWT access token valid 1 hour, `sub` = user id. **`options.MapInboundClaims = false;` is required** in `AddJwtBearer`, or `sub` gets remapped and `RequireUserId` fails with a 500.
+- Refresh tokens are DB-backed (`RefreshToken` entity), stored as a SHA-256 hash, sent as an httpOnly cookie named `refreshToken`, **rotated on every refresh**. Lifetime is 1 day, or 30 days with remember-me.
+- Emails are validated, lowercased and unique. Email confirmation by link is NOT implemented.
+
+## Abilities, attributes, enums, tags (done and tested)
+
+- `/api/abilities`: list (filters: search, package ids, unassigned only, tags with AND semantics), get, create, PUT, PATCH, delete. Search matches name or description, name matches first (ILike). The library is visible only to its owner.
+- Attributes and enum options have separate RESTful endpoints (`AttributesController`, `EnumOptionsController`), with reorder endpoints.
+- Tags: AO3-style free text, stored lowercase, join table `AbilityDefinitionTag`. Managed by `TagsController`.
+- Formula syntax is validated when an attribute is saved (`FormulaValidator`).
+- Attribute value rules (`AttributeValueRules`): Number defaults must be a plain number, normalized (`+5` and `5.0` become `5`), and blank becomes `"0"`. Boolean defaults are true/false in any casing, stored lowercase, and blank becomes `"false"`. Enum defaults must be one of the options, and the first option is the default. Formula attributes have no default. Changing an attribute's type away from Enum deletes its options, and enum options are rejected on non-Enum attributes. Attributes also have an optional description.
+
+## Formula language (TTRPGMaker.Formulas, complete)
+
+- Syntax: `AbilityName.AttributeName` / `this.AttributeName` references, `+ - * / %`, comparisons `== != > < >= <=`, `and` / `or` / `not`, string concat with `&` (kept apart from `+`), and `if <cond> then <expr> else <expr>` (nestable). No "set" keyword: the formula's result is the value.
+- Functions: `floor`, `ceil`, `round`, `abs` (1 arg), `min`, `max` (2 args).
+- Pipeline: `Lexer` -> `Parser` (recursive descent) -> `Evaluator` (returns a `FormulaValue`: Number, Text or Boolean).
+- `Parser.MaxNestingDepth = 64` and `Parser.MaxTreeDepth = 128` guard against stack overflow (a 999-deep paren formula once crashed the process). Errors are `FormulaException` with a plain-English message and a position, including "did you mean" suggestions.
+- `IFormulaContext` decouples the evaluator from the database. The `Evaluator` evaluates **one** formula from already-resolved inputs. It does not recurse into other attributes' formulas.
+- `DependencyExtractor` returns every reference in a formula (including the literal `this`), to populate `AttributeDependencies`.
+
+## Default characters (done and tested)
+
+Code in `src/TTRPGMaker.Api/DefaultCharacters/`. Ownership is checked through the template's package.
+
+- `/api/packages/{packageId}/default-characters`: list (summaries with counts), create, `PUT .../order`.
+- `/api/default-characters/{id}`: GET returns the whole template (categories in order, each with its abilities, then `uncategorizedAbilities`), PUT, PATCH (name, description), DELETE (cascades to categories and entries; characters made from it keep everything via SetNull).
+- `/api/default-characters/{id}/categories`: list, get, create, PUT (rename; no PATCH), `PUT .../order`, DELETE (removes its entries too).
+- `/api/default-characters/{id}/abilities`: list, get, POST `{ abilityId, categoryId? }`, `POST .../{entryId}/move` `{ categoryId }` (null = uncategorized, appends), `PUT .../order` `{ categoryId, ids }` (one group), DELETE.
+- Rules: template names unique per package, category names unique per template (both case-sensitive, unique indexes). An ability appears at most once per template (unique `(DefaultCharacterId, AbilityId)`, 409 `AlreadyInDefaultCharacter`) and must be in the template's package (400 otherwise).
+
+## What is NOT done (in rough build order)
+
+1. **Resolution service:** an EF-backed `IFormulaContext`, a dependency graph, topological recompute, and a `/resolve` endpoint taking `{ changedAttributeId, newValue }` that recomputes only affected attributes.
+2. **Characters and ability instances:** the snapshot/copy-on-add logic, categories, attribute instances, instance-side enum options, sharing.
+3. **Community:** postings, browse, copy, likes, lineage pruning. Published and community content works through ownerless copies plus postings (see above).
+4. **Frontend** (React + Tailwind).
+5. Email confirmation by link.
+
+## Migrations
+
+```
+dotnet ef migrations add <Name> --project src/TTRPGMaker.Data --startup-project src/TTRPGMaker.Api
+dotnet ef database update --project src/TTRPGMaker.Data --startup-project src/TTRPGMaker.Api
+```
+
+When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `DefaultCharactersOptionalCategories`.
+
+## Testing notes
+
+- xunit tests exist for the formula engine in `tests/TTRPGMaker.Tests/Formulas/` (lexer/parser, evaluator, dependency extractor, parser limits). There are no API tests yet. Adding some (for example `WebApplicationFactory` against a test database) would be valuable now that Claude Code can run them.
+- Manual testing is in Postman against `http://localhost:5063`. Set the Body type to raw JSON, or you get a 415. The database must be migrated first (a missing `RefreshTokens` table once caused a 500 on register).
+
+## Original-handoff items that changed
+
+- `AbilityDefinition.PackageId` delete behavior is now **Cascade** (was SetNull). Deleting a package deletes its abilities. To keep an ability, move it out first.
+- `SourceId` soft references are **Restrict** (were SetNull).
+- Users are hard-deleted, and published content survives via ownerless copies.
+- EF package versions were pinned to `8.0.10` earlier. That is fine now that restore works on the developer's machine.

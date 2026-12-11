@@ -26,12 +26,17 @@ public class DefaultCharacter
     // ----- Navigation properties -----
 
     public ICollection<DefaultCharacterCategory> Categories { get; set; } = new List<DefaultCharacterCategory>();
+
+    /// <summary>Every starting ability in this template, categorized or not.</summary>
+    public ICollection<DefaultCharacterAbility> Abilities { get; set; } = new List<DefaultCharacterAbility>();
 }
 
 /// <summary>
 /// A category of abilities within a <see cref="DefaultCharacter"/> template
 /// - e.g. "Stats", "Combat", "Resources". Purely organizational; mirrors
-/// <see cref="CharacterCategory"/> on the real-character side.
+/// <see cref="CharacterCategory"/> on the real-character side. A template
+/// can have zero categories, and abilities don't have to be in one.
+/// Deleting a category removes the ability entries in it from the template.
 /// </summary>
 public class DefaultCharacterCategory
 {
@@ -50,9 +55,12 @@ public class DefaultCharacterCategory
 }
 
 /// <summary>
-/// Links an <see cref="AbilityDefinition"/> into a specific category of a
-/// <see cref="DefaultCharacter"/> template, with an order within that
-/// category. This is a "which abilities does this template start with, and
+/// Links an <see cref="AbilityDefinition"/> into a
+/// <see cref="DefaultCharacter"/> template, optionally inside one of its
+/// categories, with an order within that category (or within the template's
+/// uncategorized abilities when <see cref="CategoryId"/> is null). An
+/// ability appears at most once per template, and must belong to the
+/// template's package. This is a "which abilities does this template start with, and
 /// where do they go" join table - it doesn't copy the ability itself
 /// (that copy happens when a real character is created from the template).
 /// </summary>
@@ -60,11 +68,16 @@ public class DefaultCharacterAbility
 {
     public Guid Id { get; set; }
 
-    public Guid CategoryId { get; set; }
-    public DefaultCharacterCategory Category { get; set; } = null!;
+    public Guid DefaultCharacterId { get; set; }
+    public DefaultCharacter DefaultCharacter { get; set; } = null!;
+
+    /// <summary>The category this ability is in, or null if it's uncategorized.</summary>
+    public Guid? CategoryId { get; set; }
+    public DefaultCharacterCategory? Category { get; set; }
 
     public Guid AbilityId { get; set; }
     public AbilityDefinition Ability { get; set; } = null!;
 
+    /// <summary>Position within its category, or within the uncategorized abilities.</summary>
     public int DisplayOrder { get; set; }
 }

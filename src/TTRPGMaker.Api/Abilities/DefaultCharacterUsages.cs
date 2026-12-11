@@ -11,15 +11,15 @@ public static class DefaultCharacterUsages
         await db.DefaultCharacterAbilities
             .Where(e => abilityIds.Contains(e.AbilityId))
             .Include(e => e.Ability)
-            .Include(e => e.Category).ThenInclude(c => c.DefaultCharacter)
+            .Include(e => e.DefaultCharacter)
             .ToListAsync();
 
     public static List<DefaultCharacterUsage> ToUsages(IEnumerable<Domain.DefaultCharacterAbility> entries) =>
         entries
             .Select(e => new DefaultCharacterUsage(
-                e.Category.DefaultCharacter.Id,
-                e.Category.DefaultCharacter.Name,
-                e.Category.DefaultCharacter.PackageId,
+                e.DefaultCharacter.Id,
+                e.DefaultCharacter.Name,
+                e.DefaultCharacter.PackageId,
                 e.AbilityId,
                 e.Ability.Name))
             .ToList();
