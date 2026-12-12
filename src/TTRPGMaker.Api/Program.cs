@@ -52,6 +52,22 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             // Access tokens are short-lived (1 hour) by design - no need
             // for extra clock-skew tolerance beyond the default.
         };
+
+        // A deleted account's access token must stop working at once, not when
+        // it expires: otherwise it could still reach endpoints that create rows
+        // owned by a user that no longer exists.
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                var sub = context.Principal?.FindFirst("sub")?.Value;
+                var db = context.HttpContext.RequestServices.GetRequiredService<TTRPGMakerDbContext>();
+                if (!Guid.TryParse(sub, out var userId) || !await db.Users.AnyAsync(u => u.Id == userId))
+                {
+                    context.Fail("This account no longer exists.");
+                }
+            },
+        };
     });
 
 builder.Services.AddAuthorization();
@@ -73,3 +89,6 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
+// Lets the API tests (WebApplicationFactory<Program>) see the generated Program class.
+public partial class Program { }

@@ -37,7 +37,8 @@ src/
     Abilities/          abilities, attributes, enum options, tags, move/copy, helpers
     Packages/           PackagesController, PackageDtos
     Common/             FieldValidation, DbErrors, EmailAddresses, ConflictResponse
-tests/TTRPGMaker.Tests/ xunit (formula tests incl. Formulas/ParserLimitsTests.cs)
+tests/TTRPGMaker.Tests/     xunit unit tests (formula engine, resolution engine), no database
+tests/TTRPGMaker.Api.Tests/ xunit API tests: the real API in memory against a test database
 playground/Scratch/     throwaway console app
 ```
 
@@ -59,7 +60,7 @@ Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, wh
 - Postings: `AbilityPosting`, `PackagePosting`, `CharacterPosting` have `PublisherId` (**SetNull** on user delete) and `Status` (Active). Everything posted is public. There is no "IsPublished" flag: a posting existing is what means published.
 - Likes: `AbilityLike`, `PackageLike`, `CharacterLike` are existence rows. Like counts are derived by counting rows.
 - Lineage: `AbilityLineage`, `PackageLineage`, `CharacterLineage` are `Id`, `ChildId`, `ParentId` with indexes and **no foreign keys**, never touched by deletes. Download counts are derived by counting lineage rows by `ParentId`. Every copy, upload or download creates a lineage edge. Copying a package does not create per-ability lineage. Pruning dead leaf lineage rows is application-side and NOT implemented.
-- Users are **hard-deleted**.
+- Users are **hard-deleted** (`DELETE /api/users/me`).
 
 ## Packages and abilities: current product rules
 
@@ -99,6 +100,8 @@ Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, wh
 - JWT access token valid 1 hour, `sub` = user id. **`options.MapInboundClaims = false;` is required** in `AddJwtBearer`, or `sub` gets remapped and `RequireUserId` fails with a 500.
 - Refresh tokens are DB-backed (`RefreshToken` entity), stored as a SHA-256 hash, sent as an httpOnly cookie named `refreshToken`, **rotated on every refresh**. Lifetime is 1 day, or 30 days with remember-me.
 - Emails are validated, lowercased and unique. Email confirmation by link is NOT implemented.
+- **Account deletion:** `DELETE /api/users/me` with body `{ password }` (`Auth/UsersController.cs`). 400 if the password is missing, 401 if it's wrong. It deletes in an order that respects the Restrict FKs (characters, then packages, then library abilities, then the user, which cascades refresh tokens, likes and shares), in one transaction, and clears the refresh cookie. Published content will survive through ownerless copies (posting `PublisherId` is SetNull).
+- `OnTokenValidated` in `Program.cs` rejects a token whose user no longer exists, so a deleted account's unexpired access token is a 401 at once (one primary-key lookup per authenticated request).
 
 ## Abilities, attributes, enums, tags (done and tested)
 
@@ -175,8 +178,14 @@ When a new constraint could fail on existing rows, hand-edit the migration to ad
 
 ## Testing notes
 
-- xunit tests exist for the formula engine in `tests/TTRPGMaker.Tests/Formulas/` (lexer/parser, evaluator, dependency extractor, parser limits, bracket names, rewriter, resolution engine): 62 tests. There are no API tests yet. Adding some (for example `WebApplicationFactory` against a test database) would be valuable now that Claude Code can run them.
-- Manual testing is in Postman against `http://localhost:5063`. Set the Body type to raw JSON, or you get a 415. The database must be migrated first (a missing `RefreshTokens` table once caused a 500 on register).
+- **Run everything with `dotnet test TTRPGMaker.sln`** (stop the running API first, or the build can't overwrite its DLLs).
+- `tests/TTRPGMaker.Tests`: unit tests for the formula engine and resolution engine (lexer/parser, evaluator, dependency extractor, parser limits, bracket names, rewriter, resolution engine). No database.
+- `tests/TTRPGMaker.Api.Tests`: API tests using `WebApplicationFactory<Program>` (`Program.cs` ends with `public partial class Program { }` for this).
+  - `Infrastructure/ApiFactory`: runs the API in the Development environment, but swaps the DbContext to a **test database**. Its name is the dev connection string's database plus `_test`, or the full connection string in the `TTRPGMAKER_TEST_CONNECTION` environment variable. The name must end in `_test`, because every run **drops and re-migrates** it (`EnsureDeleted` + `Migrate`). The Postgres user needs CREATEDB, which the local one has.
+  - `ApiClient` is one user (`NewUser()` registers a fresh one): `Get/Post/Put/Patch/Delete`, returning `ApiResponse` with `Expect(status)` (failures show the request and body), JSON access (`S`, `I`, `A`, `Names`, `Ordered()` for `"Name:displayOrder"`), `Code` for 409 codes, `RefreshCookie`. `NewClient(handleCookies: false)` plus `Cookie` replays cookies by hand.
+  - Every test registers its own users, so tests don't share data. All test classes are in one xunit collection (they share the factory), and the project turns off parallel collections.
+  - Files: `AuthTests` (register, login, refresh rotation, logout, account deletion), `DefaultCharacterTests`, `CharacterTests`, `ResolutionTests`, `AbilityTransferTests`. Areas built before Claude Code (abilities, attributes, enum options, tags, packages) are only covered where later features touch them.
+- New features get API tests in this project. Manual testing in Postman against `http://localhost:5063` still works: set the Body type to raw JSON, or you get a 415. The dev database must be migrated first.
 
 ## Original-handoff items that changed
 

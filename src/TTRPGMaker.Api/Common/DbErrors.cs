@@ -22,4 +22,11 @@ public static class DbErrors
     /// <summary>A foreign key rejected the change - e.g. deleting a row that something else still references.</summary>
     public static bool IsForeignKeyViolation(this DbUpdateException exception) =>
         exception.InnerException is PostgresException { SqlState: ForeignKeyViolation };
+
+    /// <summary>
+    /// The same check for bulk statements (ExecuteDelete/ExecuteUpdate), which
+    /// throw the PostgresException directly instead of wrapping it.
+    /// </summary>
+    public static bool IsForeignKeyViolation(this PostgresException exception) =>
+        exception.SqlState == ForeignKeyViolation;
 }
