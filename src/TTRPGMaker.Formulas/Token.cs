@@ -15,7 +15,8 @@ public enum TokenType
     // Literals
     Number,
     String,
-    Identifier,
+    Identifier, // bare word: a function name, or the 'this' keyword
+    Name,       // [Bracketed Name]: an ability or attribute name
 
     // Keywords
     If,
@@ -56,15 +57,16 @@ public enum TokenType
 /// <para><c>Text</c> is always the raw source text of the token (useful
 /// for error messages - e.g. showing the user exactly what they typed).</para>
 ///
-/// <para><c>NumberValue</c> and <c>StringValue</c> are only populated for
-/// <see cref="TokenType.Number"/> and <see cref="TokenType.String"/> tokens
-/// respectively - they hold the *parsed* value (e.g. the string token
+/// <para><c>NumberValue</c> is only populated for <see cref="TokenType.Number"/>
+/// tokens, and <c>StringValue</c> for <see cref="TokenType.String"/> and
+/// <see cref="TokenType.Name"/> tokens - they hold the *parsed* value (e.g. the string token
 /// <c>"Hello"</c> has Text = <c>"\"Hello\""</c> but StringValue = <c>"Hello"</c>,
 /// with the quotes stripped off).</para>
 ///
 /// <para><c>Position</c> is the zero-based character index in the original
 /// formula where this token starts. Used for pointing to the location of
-/// an error.</para>
+/// an error. The token covers exactly <c>Text.Length</c> characters of the
+/// source, which <see cref="FormulaRewriter"/> relies on.</para>
 /// </summary>
 public sealed record Token(
     TokenType Type,

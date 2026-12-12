@@ -92,13 +92,13 @@ public sealed class Evaluator
 
         var knownAbilities = _context.GetKnownAbilityNames();
 
-        if (!knownAbilities.Contains(node.AbilityName))
+        if (node.AbilityName is not null && !knownAbilities.Contains(node.AbilityName))
         {
             var suggestion = NameSuggester.SuggestClosest(node.AbilityName, knownAbilities);
 
             string message = suggestion is not null
-                ? $"I couldn't find an ability named '{node.AbilityName}'. Did you mean '{suggestion}'?"
-                : $"I couldn't find an ability named '{node.AbilityName}'.";
+                ? $"I couldn't find an ability named [{node.AbilityName}]. Did you mean [{suggestion}]?"
+                : $"I couldn't find an ability named [{node.AbilityName}].";
 
             throw new FormulaException(message, node.Position);
         }
@@ -107,11 +107,11 @@ public sealed class Evaluator
         var knownAttributes = _context.GetAttributeNames(node.AbilityName);
         var attrSuggestion = NameSuggester.SuggestClosest(node.AttributeName, knownAttributes);
 
-        string abilityLabel = node.AbilityName == "this" ? "this ability" : $"'{node.AbilityName}'";
+        string abilityLabel = node.AbilityName is null ? "This ability" : $"[{node.AbilityName}]";
 
         string attrMessage = attrSuggestion is not null
-            ? $"{abilityLabel} doesn't have an attribute named '{node.AttributeName}'. Did you mean '{attrSuggestion}'?"
-            : $"{abilityLabel} doesn't have an attribute named '{node.AttributeName}'.";
+            ? $"{abilityLabel} doesn't have an attribute named [{node.AttributeName}]. Did you mean [{attrSuggestion}]?"
+            : $"{abilityLabel} doesn't have an attribute named [{node.AttributeName}].";
 
         throw new FormulaException(attrMessage, node.Position);
     }

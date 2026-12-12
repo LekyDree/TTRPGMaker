@@ -21,8 +21,8 @@ public class ParserLimitsTests
     [Fact]
     public void AcceptsRealisticNesting()
     {
-        Parse("floor(min(max((this.Score - 10) / 2, 0), 5))");
-        Parse("if a.B > 1 then (if a.C > 2 then 1 else 2) else if a.D then 3 else 4");
+        Parse("floor(min(max((this.[Score] - 10) / 2, 0), 5))");
+        Parse("if [a].[B] > 1 then (if [a].[C] > 2 then 1 else 2) else if [a].[D] then 3 else 4");
     }
 
     [Fact]
@@ -70,7 +70,7 @@ public class ParserLimitsTests
     [Fact]
     public void AcceptsReasonablyLongOperatorChains()
     {
-        Parse(Repeat("this.A + ", 50) + "this.A");
+        Parse(Repeat("this.[A] + ", 50) + "this.[A]");
         Parse(Repeat("true and ", 50) + "true");
     }
 

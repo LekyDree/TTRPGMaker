@@ -2,14 +2,28 @@ namespace TTRPGMaker.Api.Common;
 
 /// <summary>
 /// A 409 body the frontend can act on: Code says which situation it is
-/// ("NameConflict", "UsedInDefaultCharacters", "AbilityInUse"), Message is
-/// human-readable.
+/// ("NameConflict", "UsedInDefaultCharacters", "AbilityInUse", "UsedInFormulas"),
+/// Message is human-readable. Usages lists default-character usages for
+/// UsedInDefaultCharacters; FormulaUsages lists affected formulas for UsedInFormulas.
 /// </summary>
 public record ConflictResponse(
     string Code,
     string Message,
     Guid? ConflictingAbilityId = null,
-    List<DefaultCharacterUsage>? Usages = null);
+    List<DefaultCharacterUsage>? Usages = null,
+    List<FormulaUsage>? FormulaUsages = null);
+
+/// <summary>
+/// One formula that references a name being changed. AbilityId/AttributeId
+/// identify the attribute holding the formula (definitions or instances,
+/// depending on what is being renamed).
+/// </summary>
+public record FormulaUsage(
+    Guid AbilityId,
+    string AbilityName,
+    Guid AttributeId,
+    string AttributeName,
+    string Formula);
 
 /// <summary>One place an ability is used as a default-character entry.</summary>
 public record DefaultCharacterUsage(

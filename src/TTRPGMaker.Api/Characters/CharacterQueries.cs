@@ -44,6 +44,30 @@ public static class CharacterQueries
             .AsSplitQuery()
             .FirstOrDefaultAsync(a => a.Id == abilityInstanceId && a.Character.OwnerId == userId);
 
+    /// <summary>
+    /// One ability instance read fresh from the database (no tracking), for
+    /// responses after the resolution service has updated values.
+    /// </summary>
+    public static async Task<AbilityInstanceResponse?> LoadAbilityResponse(TTRPGMakerDbContext db, Guid userId, Guid abilityInstanceId)
+    {
+        var ability = await db.AbilityInstances
+            .AsNoTracking()
+            .Include(a => a.Attributes).ThenInclude(t => t.EnumOptions)
+            .AsSplitQuery()
+            .FirstOrDefaultAsync(a => a.Id == abilityInstanceId && a.Character.OwnerId == userId);
+        return ability is null ? null : AbilityInstanceResponse.From(ability);
+    }
+
+    /// <summary>One attribute instance read fresh from the database (no tracking).</summary>
+    public static async Task<AttributeInstanceResponse?> LoadAttributeResponse(TTRPGMakerDbContext db, Guid attributeId)
+    {
+        var attribute = await db.AttributeInstances
+            .AsNoTracking()
+            .Include(t => t.EnumOptions)
+            .FirstOrDefaultAsync(t => t.Id == attributeId);
+        return attribute is null ? null : AttributeInstanceResponse.From(attribute);
+    }
+
     /// <summary>The whole sheet, or null if the character doesn't exist or isn't the user's.</summary>
     public static async Task<CharacterResponse?> LoadSheet(TTRPGMakerDbContext db, Guid userId, Guid characterId)
     {

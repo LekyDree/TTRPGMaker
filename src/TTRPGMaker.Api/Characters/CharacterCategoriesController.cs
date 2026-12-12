@@ -21,10 +21,12 @@ namespace TTRPGMaker.Api.Characters;
 public class CharacterCategoriesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly CharacterResolution _resolution;
 
-    public CharacterCategoriesController(TTRPGMakerDbContext db)
+    public CharacterCategoriesController(TTRPGMakerDbContext db, CharacterResolution resolution)
     {
         _db = db;
+        _resolution = resolution;
     }
 
     /// <summary>The character's categories in order, each with its abilities.</summary>
@@ -193,6 +195,8 @@ public class CharacterCategoriesController : ControllerBase
             return stillExists ? Conflict("The list changed while deleting. Please try again.") : NoContent();
         }
 
+        // Abilities went with the category, so formulas that used them change.
+        await _resolution.RecomputeAsync(characterId);
         return NoContent();
     }
 

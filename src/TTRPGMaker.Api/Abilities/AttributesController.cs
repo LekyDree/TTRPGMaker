@@ -6,6 +6,7 @@ using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
+using TTRPGMaker.Formulas;
 
 namespace TTRPGMaker.Api.Abilities;
 
@@ -127,7 +128,7 @@ public class AttributesController : ControllerBase
 
     /// <summary>Full replace: every field must be sent. To change only some fields, use PATCH.</summary>
     [HttpPut("{attributeId:guid}")]
-    public async Task<ActionResult<AttributeResponse>> Update(Guid abilityId, Guid attributeId, UpdateAttributeRequest request)
+    public async Task<ActionResult<AttributeResponse>> Update(Guid abilityId, Guid attributeId, UpdateAttributeRequest request, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
         var attribute = await LoadOwnedAttributeOrNull(abilityId, attributeId);
         if (attribute is null)
@@ -136,16 +137,18 @@ public class AttributesController : ControllerBase
         }
 
         return await ApplyUpdate(attribute, new AttributeValues(
-            request.Name, request.Type, request.DefaultValue, request.Formula, request.IsDisplayedInCard, request.Description));
+            request.Name, request.Type, request.DefaultValue, request.Formula, request.IsDisplayedInCard, request.Description), formulas);
     }
 
     /// <summary>
     /// Partial update: only the fields present in the body change. Accepts
     /// name, description, type, defaultValue, formula and isDisplayedInCard. Sending a
     /// field as null clears it (where allowed); leaving it out leaves it alone.
+    /// Renaming an attribute of a package ability that formulas in the package
+    /// use answers 409 UsedInFormulas until ?formulas=Rewrite or ?formulas=Keep is sent.
     /// </summary>
     [HttpPatch("{attributeId:guid}")]
-    public async Task<ActionResult<AttributeResponse>> Patch(Guid abilityId, Guid attributeId, [FromBody] JsonElement body)
+    public async Task<ActionResult<AttributeResponse>> Patch(Guid abilityId, Guid attributeId, [FromBody] JsonElement body, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
         var patch = PatchBody.TryParse(body, AttributePatching.Fields, out var parseError);
         if (patch is null)
@@ -168,7 +171,7 @@ public class AttributesController : ControllerBase
             return BadRequest(mergeError);
         }
 
-        return await ApplyUpdate(attribute, merged);
+        return await ApplyUpdate(attribute, merged, formulas);
     }
 
     /// <summary>
@@ -253,7 +256,7 @@ public class AttributesController : ControllerBase
     /// values, enforces the enum/default rules, and saves. Position is never
     /// touched here - that's only changed by append, delete, and reorder.
     /// </summary>
-    private async Task<ActionResult<AttributeResponse>> ApplyUpdate(AttributeDefinition attribute, AttributeValues values)
+    private async Task<ActionResult<AttributeResponse>> ApplyUpdate(AttributeDefinition attribute, AttributeValues values, FormulaReferenceChoice? formulas)
     {
         var formula = NormalizeFormula(values.Formula);
 
@@ -268,6 +271,15 @@ public class AttributesController : ControllerBase
         if (nameTaken)
         {
             return Conflict($"This ability already has an attribute named '{values.Name}'.");
+        }
+
+        if (values.Name != attribute.Name)
+        {
+            var formulaResult = await HandleFormulaReferences(attribute, values.Name, formulas);
+            if (formulaResult is not null)
+            {
+                return formulaResult;
+            }
         }
 
         // Works out the default to store: none for formula attributes (the
@@ -312,6 +324,57 @@ public class AttributesController : ControllerBase
         }
 
         return AttributeResponse.From(attribute);
+    }
+
+    /// <summary>
+    /// For a rename of an attribute of an ability in a package: finds the other
+    /// formulas in that package that reference it ([Ability].[Old], or this.[Old]
+    /// within the same ability). Returns a 409 UsedInFormulas if there are some
+    /// and no choice was made, a 400 if rewriting would overflow a formula, or
+    /// null to go ahead (having rewritten them, tracked, if asked). Library
+    /// renames never touch formulas.
+    /// </summary>
+    private async Task<ObjectResult?> HandleFormulaReferences(AttributeDefinition attribute, string newName, FormulaReferenceChoice? choice)
+    {
+        var ability = await _db.AbilityDefinitions.AsNoTracking().FirstAsync(a => a.Id == attribute.AbilityId);
+        if (ability.PackageId is not { } packageId)
+        {
+            return null;
+        }
+
+        var affected = (await _db.AttributeDefinitions
+                .Include(t => t.Ability)
+                .Where(t => t.Ability.PackageId == packageId && t.Formula != null && t.Id != attribute.Id)
+                .ToListAsync())
+            .Where(t => FormulaRewriter.ReferencesAttribute(t.Formula!, ability.Name, attribute.Name, isOwnAbility: t.AbilityId == ability.Id))
+            .ToList();
+
+        if (affected.Count == 0 || choice == FormulaReferenceChoice.Keep)
+        {
+            return null;
+        }
+
+        if (choice is null)
+        {
+            return Conflict(FormulaRenames.UsedInFormulas($"'{ability.Name}.{attribute.Name}'", affected
+                .Select(t => new FormulaUsage(t.AbilityId, t.Ability.Name, t.Id, t.Name, t.Formula!))
+                .ToList()));
+        }
+
+        var maxLength = FieldValidation.MaxLength<AttributeDefinition>(_db, nameof(AttributeDefinition.Formula));
+        foreach (var other in affected)
+        {
+            var rewritten = FormulaRewriter.RenameAttribute(other.Formula!, ability.Name, attribute.Name, newName, isOwnAbility: other.AbilityId == ability.Id);
+            var error = FormulaRenames.CheckRewrittenLength(other.Ability.Name, other.Name, rewritten, maxLength);
+            if (error is not null)
+            {
+                return BadRequest(error);
+            }
+
+            other.Formula = rewritten;
+        }
+
+        return null;
     }
 
     private async Task<AbilityDefinition?> GetOwnedAbilityOrNull(Guid abilityId)

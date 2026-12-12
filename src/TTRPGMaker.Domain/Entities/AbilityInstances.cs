@@ -86,6 +86,14 @@ public class AttributeInstance
     /// <summary>Copied from the definition at snapshot time. If set, this attribute's value is computed, not edited directly.</summary>
     public string? Formula { get; set; }
 
+    /// <summary>
+    /// Why the formula couldn't produce a value (a syntax error, a missing
+    /// reference, a circular reference...), in plain English. Set by the
+    /// resolution service; when set, <see cref="Value"/> is null. Always null
+    /// for attributes without a formula.
+    /// </summary>
+    public string? FormulaError { get; set; }
+
     public bool IsDisplayedInCard { get; set; }
 
     public int DisplayOrder { get; set; }

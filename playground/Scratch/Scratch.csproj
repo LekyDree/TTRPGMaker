@@ -1,7 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\TTRPGMaker.Formulas\TTRPGMaker.Formulas.csproj" />
+    <ProjectReference Include="..\..\src\TTRPGMaker.Data\TTRPGMaker.Data.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

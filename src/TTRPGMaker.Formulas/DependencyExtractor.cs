@@ -1,16 +1,15 @@
 namespace TTRPGMaker.Formulas;
 
 /// <summary>
-/// One reference found inside a formula, e.g. the <c>Strength.Modifier</c>
-/// in <c>this.Base + Strength.Modifier</c>.
+/// One reference found inside a formula, e.g. the <c>[Strength].[Modifier]</c>
+/// in <c>this.[Base] + [Strength].[Modifier]</c>.
 ///
-/// <c>AbilityName</c> is exactly what was written in the formula -
-/// including the literal string <c>"this"</c> for self-references. It's
-/// up to the caller (which knows which ability this formula belongs to)
-/// to resolve <c>"this"</c> to a real ability when turning these into
-/// rows in the <c>AttributeDependencies</c> table.
+/// <c>AbilityName</c> is the name written in the formula, or null for a
+/// <c>this.[X]</c> self-reference. It's up to the caller (which knows which
+/// ability this formula belongs to) to resolve null to a real ability when
+/// turning these into rows in the <c>AttributeDependencies</c> table.
 /// </summary>
-public sealed record AttributeReferenceInfo(string AbilityName, string AttributeName, int Position);
+public sealed record AttributeReferenceInfo(string? AbilityName, string AttributeName, int Position);
 
 /// <summary>
 /// Walks a parsed formula and collects every attribute reference it

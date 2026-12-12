@@ -20,10 +20,12 @@ namespace TTRPGMaker.Api.Characters;
 public class CharactersController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly CharacterResolution _resolution;
 
-    public CharactersController(TTRPGMakerDbContext db)
+    public CharactersController(TTRPGMakerDbContext db, CharacterResolution resolution)
     {
         _db = db;
+        _resolution = resolution;
     }
 
     /// <summary>Your characters, by name. ?packageId= limits it to characters made from that package.</summary>
@@ -116,6 +118,11 @@ public class CharactersController : ControllerBase
         {
             // The template's package or one of its abilities was deleted mid-way.
             return Conflict(new ConflictResponse("Changed", "The default character changed while the character was being created. Please try again."));
+        }
+
+        if (character.Abilities.Count > 0)
+        {
+            await _resolution.RecomputeAsync(character.Id);
         }
 
         var sheet = await CharacterQueries.LoadSheet(_db, userId, character.Id);

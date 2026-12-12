@@ -7,6 +7,7 @@ using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
+using TTRPGMaker.Formulas;
 
 namespace TTRPGMaker.Api.Characters;
 
@@ -30,10 +31,12 @@ namespace TTRPGMaker.Api.Characters;
 public class AttributeInstancesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly CharacterResolution _resolution;
 
-    public AttributeInstancesController(TTRPGMakerDbContext db)
+    public AttributeInstancesController(TTRPGMakerDbContext db, CharacterResolution resolution)
     {
         _db = db;
+        _resolution = resolution;
     }
 
     [HttpGet]
@@ -64,7 +67,12 @@ public class AttributeInstancesController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<AttributeInstanceResponse>> Create(Guid abilityInstanceId, CreateAttributeInstanceRequest request)
     {
-        if (!await IsAbilityOwned(abilityInstanceId))
+        var userId = User.RequireUserId();
+        var characterId = await _db.AbilityInstances
+            .Where(a => a.Id == abilityInstanceId && a.Character.OwnerId == userId)
+            .Select(a => (Guid?)a.CharacterId)
+            .FirstOrDefaultAsync();
+        if (characterId is null)
         {
             return NotFound();
         }
@@ -113,12 +121,19 @@ public class AttributeInstancesController : ControllerBase
             return NotFound(); // The ability was deleted mid-way.
         }
 
-        return CreatedAtAction(nameof(Get), new { abilityInstanceId, attributeId = attribute.Id }, AttributeInstanceResponse.From(attribute));
+        await _resolution.RecomputeAsync(characterId.Value);
+
+        var response = await CharacterQueries.LoadAttributeResponse(_db, attribute.Id);
+        return CreatedAtAction(nameof(Get), new { abilityInstanceId, attributeId = attribute.Id }, response);
     }
 
-    /// <summary>Full replace: every field must be sent. To change only some fields, use PATCH.</summary>
+    /// <summary>
+    /// Full replace: every field must be sent. To change only some fields, use
+    /// PATCH. A rename that formulas on the character use answers 409
+    /// UsedInFormulas until ?formulas=Rewrite or ?formulas=Keep is sent.
+    /// </summary>
     [HttpPut("{attributeId:guid}")]
-    public async Task<ActionResult<AttributeInstanceResponse>> Update(Guid abilityInstanceId, Guid attributeId, UpdateAttributeInstanceRequest request)
+    public async Task<ActionResult<AttributeInstanceResponse>> Update(Guid abilityInstanceId, Guid attributeId, UpdateAttributeInstanceRequest request, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
         var attribute = await LoadOwnedAttribute(abilityInstanceId, attributeId);
         if (attribute is null)
@@ -126,14 +141,14 @@ public class AttributeInstancesController : ControllerBase
             return NotFound();
         }
 
-        return await Apply(attribute, request.Name, request.Description, request.Type, request.Formula, request.IsDisplayedInCard);
+        return await Apply(attribute, request.Name, request.Description, request.Type, request.Formula, request.IsDisplayedInCard, formulas);
     }
 
     private static readonly string[] PatchableFields = { "name", "description", "type", "formula", "isDisplayedInCard" };
 
-    /// <summary>Partial update of name, description, type, formula and isDisplayedInCard. Sending a field as null clears it (where allowed).</summary>
+    /// <summary>Partial update of name, description, type, formula and isDisplayedInCard. Sending a field as null clears it (where allowed). Same formula check as PUT.</summary>
     [HttpPatch("{attributeId:guid}")]
-    public async Task<ActionResult<AttributeInstanceResponse>> Patch(Guid abilityInstanceId, Guid attributeId, [FromBody] JsonElement body)
+    public async Task<ActionResult<AttributeInstanceResponse>> Patch(Guid abilityInstanceId, Guid attributeId, [FromBody] JsonElement body, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
         var patch = PatchBody.TryParse(body, PatchableFields, out var parseError);
         if (patch is null)
@@ -165,7 +180,7 @@ public class AttributeInstancesController : ControllerBase
         if (patch.Has("formula") && !patch.TryGetString("formula", allowNull: true, out formula, out error)) return BadRequest(error);
         if (patch.Has("isDisplayedInCard") && !patch.TryGetBool("isDisplayedInCard", out isDisplayedInCard, out error)) return BadRequest(error);
 
-        return await Apply(attribute, name, description, type, formula, isDisplayedInCard);
+        return await Apply(attribute, name, description, type, formula, isDisplayedInCard, formulas);
     }
 
     /// <summary>
@@ -231,12 +246,14 @@ public class AttributeInstancesController : ControllerBase
             return stillExists ? Conflict("The list changed while deleting. Please try again.") : NoContent();
         }
 
+        await _resolution.RecomputeAsync(attribute.AbilityInstance.CharacterId);
         return NoContent();
     }
 
     /// <summary>The shared update path for PUT and PATCH. Position is never touched here.</summary>
     private async Task<ActionResult<AttributeInstanceResponse>> Apply(
-        AttributeInstance attribute, string name, string? description, AttributeType type, string? formula, bool isDisplayedInCard)
+        AttributeInstance attribute, string name, string? description, AttributeType type, string? formula, bool isDisplayedInCard,
+        FormulaReferenceChoice? formulas)
     {
         formula = NormalizeFormula(formula);
 
@@ -250,6 +267,15 @@ public class AttributeInstancesController : ControllerBase
             await _db.AttributeInstances.AnyAsync(a => a.AbilityInstanceId == attribute.AbilityInstanceId && a.Name == name && a.Id != attribute.Id))
         {
             return Conflict(NameTaken(name));
+        }
+
+        if (name != attribute.Name)
+        {
+            var formulaResult = await HandleFormulaReferences(attribute, name, formulas);
+            if (formulaResult is not null)
+            {
+                return formulaResult;
+            }
         }
 
         // Changing away from Enum removes its options.
@@ -290,7 +316,56 @@ public class AttributeInstancesController : ControllerBase
             return Conflict(NameTaken(name));
         }
 
-        return AttributeInstanceResponse.From(attribute);
+        await _resolution.RecomputeAsync(attribute.AbilityInstance.CharacterId);
+
+        var response = await CharacterQueries.LoadAttributeResponse(_db, attribute.Id);
+        return response is null ? NotFound() : response;
+    }
+
+    /// <summary>
+    /// For a rename: finds the other formulas on the character that reference
+    /// this attribute ([Ability].[Old], or this.[Old] within the same ability).
+    /// Returns a 409 UsedInFormulas if there are some and no choice was made, a
+    /// 400 if rewriting would overflow a formula, or null to go ahead (having
+    /// rewritten them, tracked, if asked).
+    /// </summary>
+    private async Task<ObjectResult?> HandleFormulaReferences(AttributeInstance attribute, string newName, FormulaReferenceChoice? choice)
+    {
+        var owner = attribute.AbilityInstance;
+
+        var affected = (await _db.AttributeInstances
+                .Include(t => t.AbilityInstance)
+                .Where(t => t.AbilityInstance.CharacterId == owner.CharacterId && t.Formula != null && t.Id != attribute.Id)
+                .ToListAsync())
+            .Where(t => FormulaRewriter.ReferencesAttribute(t.Formula!, owner.Name, attribute.Name, isOwnAbility: t.AbilityInstanceId == owner.Id))
+            .ToList();
+
+        if (affected.Count == 0 || choice == FormulaReferenceChoice.Keep)
+        {
+            return null;
+        }
+
+        if (choice is null)
+        {
+            return Conflict(FormulaRenames.UsedInFormulas($"'{owner.Name}.{attribute.Name}'", affected
+                .Select(t => new FormulaUsage(t.AbilityInstanceId, t.AbilityInstance.Name, t.Id, t.Name, t.Formula!))
+                .ToList()));
+        }
+
+        var maxLength = FieldValidation.MaxLength<AttributeInstance>(_db, nameof(AttributeInstance.Formula));
+        foreach (var other in affected)
+        {
+            var rewritten = FormulaRewriter.RenameAttribute(other.Formula!, owner.Name, attribute.Name, newName, isOwnAbility: other.AbilityInstanceId == owner.Id);
+            var error = FormulaRenames.CheckRewrittenLength(other.AbilityInstance.Name, other.Name, rewritten, maxLength);
+            if (error is not null)
+            {
+                return BadRequest(error);
+            }
+
+            other.Formula = rewritten;
+        }
+
+        return null;
     }
 
     private Task<bool> IsAbilityOwned(Guid abilityInstanceId)
@@ -304,6 +379,7 @@ public class AttributeInstancesController : ControllerBase
         var userId = User.RequireUserId();
         return _db.AttributeInstances
             .Include(a => a.EnumOptions)
+            .Include(a => a.AbilityInstance)
             .FirstOrDefaultAsync(a =>
                 a.Id == attributeId && a.AbilityInstanceId == abilityInstanceId && a.AbilityInstance.Character.OwnerId == userId);
     }

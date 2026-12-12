@@ -142,6 +142,10 @@ public sealed class Lexer
                 : new Token(TokenType.Less, "<", start),
 
             '"' => ReadString(start),
+            '[' => ReadName(start),
+            ']' => throw new FormulaException(
+                "This ']' doesn't close anything. Names go in square brackets, like [Strength].[Score].",
+                start),
 
             _ when char.IsDigit(c) => ReadNumber(start),
             _ when char.IsLetter(c) || c == '_' => ReadIdentifierOrKeyword(start),
@@ -258,6 +262,65 @@ public sealed class Lexer
 
         string raw = _source[start.._pos];
         return new Token(TokenType.String, raw, start, StringValue: sb.ToString());
+    }
+
+    /// <summary>
+    /// Reads a bracketed ability or attribute name, e.g. [Max HP]. Names can
+    /// contain any character; a ']' or '\' inside one is written as \] or \\.
+    /// The token's StringValue is the name itself, without brackets or escapes.
+    /// </summary>
+    private Token ReadName(int start)
+    {
+        var sb = new StringBuilder();
+
+        while (true)
+        {
+            if (IsAtEnd)
+            {
+                throw new FormulaException(
+                    "This name is missing its closing bracket (]). Names go in square brackets, like [Strength].",
+                    start);
+            }
+
+            char c = Advance();
+
+            if (c == ']')
+            {
+                break;
+            }
+
+            if (c == '\\')
+            {
+                if (IsAtEnd)
+                {
+                    throw new FormulaException(
+                        "This name is missing its closing bracket (]). Names go in square brackets, like [Strength].",
+                        start);
+                }
+
+                char escaped = Advance();
+                sb.Append(escaped switch
+                {
+                    ']' => ']',
+                    '\\' => '\\',
+                    _ => throw new FormulaException(
+                        $"'\\{escaped}' isn't a recognized way to escape a character in a name. " +
+                        "Use \\] for a ] inside a name, or \\\\ for a backslash.",
+                        _pos - 2)
+                });
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+
+        if (sb.Length == 0)
+        {
+            throw new FormulaException("A name in brackets can't be empty.", start);
+        }
+
+        return new Token(TokenType.Name, _source[start.._pos], start, StringValue: sb.ToString());
     }
 
     /// <summary>

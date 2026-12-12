@@ -40,14 +40,14 @@ public sealed record BooleanLiteral(bool Value) : AstNode;
 
 /// <summary>
 /// A reference to another attribute's value, written as
-/// <c>AbilityName.AttributeName</c> or <c>this.AttributeName</c>.
+/// <c>[AbilityName].[AttributeName]</c> or <c>this.[AttributeName]</c>.
 ///
-/// <c>AbilityName</c> is the literal text the user typed before the dot
-/// (e.g. "Strength" or "this"). Whether "this" means "the ability that
-/// owns this formula" is a *semantic* rule applied by the evaluator and
-/// dependency extractor - the parser just records what was written.
+/// <c>AbilityName</c> is the name inside the first brackets, or null for
+/// <c>this</c> (the ability that owns the formula). Keeping "this" as null
+/// rather than the string "this" means an ability that is literally named
+/// "this" can still be referenced, as <c>[this].[X]</c>.
 /// </summary>
-public sealed record AttributeReference(string AbilityName, string AttributeName) : AstNode;
+public sealed record AttributeReference(string? AbilityName, string AttributeName) : AstNode;
 
 /// <summary>
 /// A two-operand operation: math (<c>+ - * / %</c>), comparison

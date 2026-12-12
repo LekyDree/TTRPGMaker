@@ -297,6 +297,10 @@ namespace TTRPGMaker.Data.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<string>("FormulaError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
                     b.Property<bool>("IsDisplayedInCard")
                         .HasColumnType("boolean");
 

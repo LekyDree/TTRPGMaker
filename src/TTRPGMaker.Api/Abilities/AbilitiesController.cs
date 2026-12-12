@@ -6,6 +6,7 @@ using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
+using TTRPGMaker.Formulas;
 
 namespace TTRPGMaker.Api.Abilities;
 
@@ -166,9 +167,13 @@ public class AbilitiesController : ControllerBase
         return CreatedAtAction(nameof(Get), new { id = ability.Id }, AbilityResponse.From(ability));
     }
 
-    /// <summary>Full replace: every field must be sent. To change only some fields, use PATCH.</summary>
+    /// <summary>
+    /// Full replace: every field must be sent. To change only some fields, use PATCH.
+    /// Renaming an ability in a package whose name other formulas in that package use
+    /// answers 409 UsedInFormulas until ?formulas=Rewrite or ?formulas=Keep is sent.
+    /// </summary>
     [HttpPut("{id}")]
-    public async Task<ActionResult<AbilityResponse>> Update(Guid id, UpdateAbilityRequest request)
+    public async Task<ActionResult<AbilityResponse>> Update(Guid id, UpdateAbilityRequest request, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
         if (string.IsNullOrWhiteSpace(request.Name))
         {
@@ -197,6 +202,12 @@ public class AbilitiesController : ControllerBase
             return Conflict(NameTaken(request.Name));
         }
 
+        var formulaResult = await HandleFormulaReferences(ability, request.Name, formulas);
+        if (formulaResult is not null)
+        {
+            return formulaResult;
+        }
+
         ability.Name = request.Name;
         ability.Description = request.Description;
 
@@ -219,6 +230,55 @@ public class AbilitiesController : ControllerBase
 
     private static string NameTaken(string name) => $"This package already has an ability named '{name}'.";
 
+    /// <summary>
+    /// For a rename of an ability in a package: finds the formulas in that
+    /// package that reference it by name. Returns a 409 UsedInFormulas if there
+    /// are some and no choice was made, a 400 if rewriting would overflow a
+    /// formula, or null to go ahead (having rewritten the formulas, tracked, if
+    /// asked). Library renames never touch formulas.
+    /// </summary>
+    private async Task<ObjectResult?> HandleFormulaReferences(AbilityDefinition ability, string newName, FormulaReferenceChoice? choice)
+    {
+        if (ability.PackageId is not { } packageId || newName == ability.Name)
+        {
+            return null;
+        }
+
+        var affected = (await _db.AttributeDefinitions
+                .Include(t => t.Ability)
+                .Where(t => t.Ability.PackageId == packageId && t.Formula != null)
+                .ToListAsync())
+            .Where(t => FormulaRewriter.ReferencesAbility(t.Formula!, ability.Name))
+            .ToList();
+
+        if (affected.Count == 0 || choice == FormulaReferenceChoice.Keep)
+        {
+            return null;
+        }
+
+        if (choice is null)
+        {
+            return Conflict(FormulaRenames.UsedInFormulas($"'{ability.Name}'", affected
+                .Select(t => new FormulaUsage(t.AbilityId, t.Ability.Name, t.Id, t.Name, t.Formula!))
+                .ToList()));
+        }
+
+        var maxLength = FieldValidation.MaxLength<AttributeDefinition>(_db, nameof(AttributeDefinition.Formula));
+        foreach (var attribute in affected)
+        {
+            var rewritten = FormulaRewriter.RenameAbility(attribute.Formula!, ability.Name, newName);
+            var error = FormulaRenames.CheckRewrittenLength(attribute.Ability.Name, attribute.Name, rewritten, maxLength);
+            if (error is not null)
+            {
+                return BadRequest(error);
+            }
+
+            attribute.Formula = rewritten;
+        }
+
+        return null;
+    }
+
     /// <summary>If the ability is in a package and is being renamed, the new name must be free in that package.</summary>
     private Task<bool> RenameClashes(AbilityDefinition ability, string newName) =>
         ability.PackageId is { } packageId && newName != ability.Name
@@ -238,7 +298,7 @@ public class AbilitiesController : ControllerBase
     /// it out leaves it alone.
     /// </summary>
     [HttpPatch("{id}")]
-    public async Task<ActionResult<AbilityResponse>> Patch(Guid id, [FromBody] JsonElement body)
+    public async Task<ActionResult<AbilityResponse>> Patch(Guid id, [FromBody] JsonElement body, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
         var patch = PatchBody.TryParse(body, PatchableFields, out var parseError);
         if (patch is null)
@@ -292,6 +352,12 @@ public class AbilitiesController : ControllerBase
         if (await RenameClashes(ability, name))
         {
             return Conflict(NameTaken(name));
+        }
+
+        var formulaResult = await HandleFormulaReferences(ability, name, formulas);
+        if (formulaResult is not null)
+        {
+            return formulaResult;
         }
 
         ability.Name = name;

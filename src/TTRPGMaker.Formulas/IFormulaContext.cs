@@ -14,32 +14,34 @@ namespace TTRPGMaker.Formulas;
 public interface IFormulaContext
 {
     /// <summary>
-    /// Attempts to resolve <c>abilityName.attributeName</c> to a value.
+    /// Attempts to resolve <c>[abilityName].[attributeName]</c> to a value.
     ///
-    /// Implementations are responsible for handling the special ability
-    /// name <c>"this"</c> - it should resolve to whichever ability owns
-    /// the formula currently being evaluated. From the evaluator's
-    /// perspective, "this" is just another ability name to look up.
+    /// <paramref name="abilityName"/> is null for <c>this.[attributeName]</c>:
+    /// it means whichever ability owns the formula currently being evaluated.
+    ///
+    /// Implementations may throw a <see cref="FormulaException"/> to explain
+    /// why a value that exists can't be used (for example, because the
+    /// referenced attribute's own formula has an error).
     ///
     /// Returns <c>false</c> if no such ability/attribute exists. The
     /// evaluator turns that into a friendly "I couldn't find ..." error,
     /// using <see cref="GetKnownAbilityNames"/> and
     /// <see cref="GetAttributeNames"/> to suggest corrections.
     /// </summary>
-    bool TryResolve(string abilityName, string attributeName, out FormulaValue value);
+    bool TryResolve(string? abilityName, string attributeName, out FormulaValue value);
 
     /// <summary>
-    /// All ability names visible to the formula (including "this" if
-    /// relevant). Used to build "did you mean" suggestions when an
-    /// unknown ability name is referenced.
+    /// All ability names visible to the formula. Used to build "did you
+    /// mean" suggestions when an unknown ability name is referenced.
     /// </summary>
     IReadOnlyCollection<string> GetKnownAbilityNames();
 
     /// <summary>
     /// All attribute names that exist on the given ability. Used to build
     /// "did you mean" suggestions when an unknown attribute name is
-    /// referenced on an ability that *does* exist. Returns an empty
-    /// collection if the ability itself doesn't exist.
+    /// referenced on an ability that *does* exist. Null means the ability
+    /// that owns the formula. Returns an empty collection if the ability
+    /// itself doesn't exist.
     /// </summary>
-    IReadOnlyCollection<string> GetAttributeNames(string abilityName);
+    IReadOnlyCollection<string> GetAttributeNames(string? abilityName);
 }

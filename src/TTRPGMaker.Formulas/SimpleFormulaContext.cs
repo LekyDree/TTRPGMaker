@@ -20,7 +20,7 @@ public sealed class SimpleFormulaContext : IFormulaContext
     /// </param>
     /// <param name="selfAbilityName">
     /// The name of the ability that owns the formula being evaluated -
-    /// this is what <c>"this"</c> resolves to.
+    /// this is what <c>this</c> (a null ability name) resolves to.
     /// </param>
     public SimpleFormulaContext(
         Dictionary<string, Dictionary<string, FormulaValue>> abilities,
@@ -30,9 +30,9 @@ public sealed class SimpleFormulaContext : IFormulaContext
         _selfAbilityName = selfAbilityName;
     }
 
-    public bool TryResolve(string abilityName, string attributeName, out FormulaValue value)
+    public bool TryResolve(string? abilityName, string attributeName, out FormulaValue value)
     {
-        var resolvedName = abilityName == "this" ? _selfAbilityName : abilityName;
+        var resolvedName = abilityName ?? _selfAbilityName;
 
         if (_abilities.TryGetValue(resolvedName, out var attributes)
             && attributes.TryGetValue(attributeName, out var found))
@@ -45,17 +45,11 @@ public sealed class SimpleFormulaContext : IFormulaContext
         return false;
     }
 
-    public IReadOnlyCollection<string> GetKnownAbilityNames()
-    {
-        // Include "this" alongside the real ability names, since it's a
-        // valid way to refer to the owning ability.
-        var names = new HashSet<string>(_abilities.Keys) { "this" };
-        return names;
-    }
+    public IReadOnlyCollection<string> GetKnownAbilityNames() => _abilities.Keys.ToList();
 
-    public IReadOnlyCollection<string> GetAttributeNames(string abilityName)
+    public IReadOnlyCollection<string> GetAttributeNames(string? abilityName)
     {
-        var resolvedName = abilityName == "this" ? _selfAbilityName : abilityName;
+        var resolvedName = abilityName ?? _selfAbilityName;
 
         return _abilities.TryGetValue(resolvedName, out var attributes)
             ? attributes.Keys.ToList()

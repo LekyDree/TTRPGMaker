@@ -24,10 +24,12 @@ namespace TTRPGMaker.Api.Characters;
 public class EnumInstanceOptionsController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly CharacterResolution _resolution;
 
-    public EnumInstanceOptionsController(TTRPGMakerDbContext db)
+    public EnumInstanceOptionsController(TTRPGMakerDbContext db, CharacterResolution resolution)
     {
         _db = db;
+        _resolution = resolution;
     }
 
     [HttpGet]
@@ -103,6 +105,8 @@ public class EnumInstanceOptionsController : ControllerBase
             return NotFound();
         }
 
+        // The value may have changed (first option), and enum formulas are checked against the options.
+        await _resolution.RecomputeAsync(attribute.AbilityInstance.CharacterId);
         return CreatedAtAction(nameof(List), new { attributeId }, EnumInstanceOptionResponse.From(option));
     }
 
@@ -150,6 +154,7 @@ public class EnumInstanceOptionsController : ControllerBase
             return NotFound(); // Deleted by another request.
         }
 
+        await _resolution.RecomputeAsync(attribute.AbilityInstance.CharacterId);
         return EnumInstanceOptionResponse.From(option);
     }
 
@@ -226,13 +231,16 @@ public class EnumInstanceOptionsController : ControllerBase
             return stillExists ? Conflict("The list changed while deleting. Please try again.") : NoContent();
         }
 
+        await _resolution.RecomputeAsync(attribute.AbilityInstance.CharacterId);
         return NoContent();
     }
 
     private Task<AttributeInstance?> GetOwnedAttribute(Guid attributeId)
     {
         var userId = User.RequireUserId();
-        return _db.AttributeInstances.FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityInstance.Character.OwnerId == userId);
+        return _db.AttributeInstances
+            .Include(a => a.AbilityInstance)
+            .FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityInstance.Character.OwnerId == userId);
     }
 
     private string? Validate(string? value)

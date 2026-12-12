@@ -4,7 +4,7 @@ This supersedes the original handoff. Where the two disagree, this one is curren
 
 ## What this is
 
-A website for building custom tabletop RPGs and characters. Almost everything on a character sheet (stats, resources, combat actions, rules like size or breathing) is an **ability**: a named, described thing with typed **attributes**. Attributes are plain values or **formulas** that reference other attributes (`this.X` on the same ability, or `AbilityName.X` on another). Users build **packages** (ability libraries plus default character templates), create characters from them, and publish and share abilities, packages and characters on a community page where others can copy them into their own work.
+A website for building custom tabletop RPGs and characters. Almost everything on a character sheet (stats, resources, combat actions, rules like size or breathing) is an **ability**: a named, described thing with typed **attributes**. Attributes are plain values or **formulas** that reference other attributes (`this.[X]` on the same ability, or `[Ability Name].[X]` on another). Users build **packages** (ability libraries plus default character templates), create characters from them, and publish and share abilities, packages and characters on a community page where others can copy them into their own work.
 
 ## Stack
 
@@ -109,12 +109,14 @@ Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, wh
 
 ## Formula language (TTRPGMaker.Formulas, complete)
 
-- Syntax: `AbilityName.AttributeName` / `this.AttributeName` references, `+ - * / %`, comparisons `== != > < >= <=`, `and` / `or` / `not`, string concat with `&` (kept apart from `+`), and `if <cond> then <expr> else <expr>` (nestable). No "set" keyword: the formula's result is the value.
+- Syntax: **every name is in square brackets**: `[Ability Name].[Attribute Name]`, and `this.[Attribute Name]` for the same ability (`this` stays a bare keyword; `[this].[X]` means an ability literally named "this"). Names may contain any characters; inside brackets `\]` and `\\` are escapes. Functions and keywords stay bare. An unbracketed `Strength.Score` is a syntax error with the hint "Did you mean [Strength].[Score]?". `AttributeReference.AbilityName` is null for `this`. References: `+ - * / %`, comparisons `== != > < >= <=`, `and` / `or` / `not`, string concat with `&` (kept apart from `+`), and `if <cond> then <expr> else <expr>` (nestable). No "set" keyword: the formula's result is the value.
 - Functions: `floor`, `ceil`, `round`, `abs` (1 arg), `min`, `max` (2 args).
 - Pipeline: `Lexer` -> `Parser` (recursive descent) -> `Evaluator` (returns a `FormulaValue`: Number, Text or Boolean).
 - `Parser.MaxNestingDepth = 64` and `Parser.MaxTreeDepth = 128` guard against stack overflow (a 999-deep paren formula once crashed the process). Errors are `FormulaException` with a plain-English message and a position, including "did you mean" suggestions.
 - `IFormulaContext` decouples the evaluator from the database. The `Evaluator` evaluates **one** formula from already-resolved inputs. It does not recurse into other attributes' formulas.
-- `DependencyExtractor` returns every reference in a formula (including the literal `this`), to populate `AttributeDependencies`.
+- `DependencyExtractor` returns every reference in a formula (ability name null for `this`).
+- `FormulaRewriter` (token-level, so text literals are never touched): `FindReferences`, `ReferencesAbility`, `ReferencesAttribute`, `RenameAbility`, `RenameAttribute`, `QuoteName`.
+- `Resolution/ResolutionEngine` is the database-free core of resolution: takes `ResolvableAbility`/`ResolvableAttribute`s, `BuildEdges()`, `ResolveAll()` (returns dependency edges), `ResolveDownstream(changedIds, edges)`. Tarjan SCC ordering, circular-reference errors, error propagation ("This uses [A].[x], which has an error."), canonical number formatting, value-length limit.
 
 ## Default characters (done and tested)
 
@@ -135,17 +137,31 @@ Code in `src/TTRPGMaker.Api/Characters/`. Everything is scoped to the character'
 - Ability names are unique per character (unique index `(CharacterId, Name)`), because formulas look abilities up by name. Adding an ability whose name is taken returns 409 `NameConflict` (with `conflictingAbilityId` = the existing instance) until `onNameConflict` is `Replace` (delete the existing one; the new one takes its category and position) or `KeepBoth` (new one is named `"X (2)"`, `"X (3)"`... via `CopyNaming.UniqueNumberedName`). Renames that clash are a plain 409.
 - Custom abilities (no `SourceId`) can be created directly on a character.
 - Everything on an instance is editable: name, description, attributes (name, description, type, formula, shown-in-card; full CRUD + order) and enum options (CRUD + order). Attribute names are unique per ability instance.
-- **Values:** plain attributes start at the definition's default (custom attributes at their type's blank: `"0"`, `"false"`, null, or the first enum option once one exists). Formula attributes have no value until the resolution service computes one. Changing type or removing a formula resets the value to the blank; changing away from Enum deletes the options. Values are NOT editable through these endpoints: that is `/resolve`'s job. `AttributeDependency` rows are not populated yet either (resolution service).
+- **Values:** plain attributes start at the definition's default (custom attributes at their type's blank: `"0"`, `"false"`, null, or the first enum option once one exists). Changing type or removing a formula resets the value to the blank; changing away from Enum deletes the options. Values change only through `PUT /api/attribute-instances/{id}/value` (see Resolution).
 - Deleting a character category deletes the abilities in it. Category names are unique per character.
 - Routes: `/api/characters` (list with `?packageId=`, create), `/api/characters/{id}` (GET whole sheet, PUT, DELETE), `/api/characters/{id}/categories` (list, get, create, PUT, order, delete), `/api/characters/{id}/abilities` (list, POST add, `PUT .../order` `{ categoryId, ids }`), `/api/ability-instances/{id}` (GET, PUT, PATCH, DELETE, `POST .../move` `{ categoryId }`), `/api/ability-instances/{id}/attributes` (list, get, create, PUT, PATCH, order, delete), `/api/attribute-instances/{id}/enum-options` (list, create, PUT, order, delete).
 
+## Resolution service (done and tested)
+
+`src/TTRPGMaker.Api/Characters/CharacterResolution.cs` (scoped service) wraps `ResolutionEngine`. Each run uses its own DbContext, a transaction and `SELECT ... FOR UPDATE` on the character row, retries up to 3 times on `DbUpdateException`, then throws `ResolutionConflictException` (`RecomputeAsync` logs and gives up; the value endpoint returns 409 `Changed`). Endpoints that recompute read their response fresh afterwards (`CharacterQueries.LoadAbilityResponse` / `LoadAttributeResponse`), since their own context holds stale values.
+
+- `AttributeInstance.FormulaError` (nullable, max 2000): plain-English reason a formula has no value. When set, `Value` is null. The formula still saves and the request succeeds. Included in `AttributeInstanceResponse`.
+- **Full recompute** (`RecomputeAsync`: rebuilds the character's `AttributeDependency` rows, recomputes every formula) after every structural change: character created from a template, ability instance added (any conflict choice), renamed or deleted, category deleted, attribute created, updated (PUT/PATCH) or deleted, enum option created, updated or deleted.
+- **`PUT /api/attribute-instances/{id}/value`** `{ value }` (`AttributeValuesController`): validated like defaults (`AttributeValueRules.TryNormalizeValue`; Enum must be an existing option; 400 if no options), 400 on formula attributes. Recomputes only downstream via the stored dependency rows. Returns `[{ id, abilityInstanceId, value, formulaError }]` for every attribute whose value or error changed, the edited one always included.
+- No evaluation on definitions or templates.
+
+### Renames and formulas
+
+- A rename that formulas reference returns **409 `UsedInFormulas`** (`ConflictResponse.FormulaUsages`: `abilityId, abilityName, attributeId, attributeName, formula`) unless the request has **`?formulas=Rewrite`** (rewrite them with `FormulaRewriter`; 400 if a rewritten formula would exceed the column) or **`?formulas=Keep`** (rename only). `FormulaReferenceChoice` / `FormulaRenames` in `Common/`. A query parameter, so the PUT body stays a pure replace.
+- Applies to PUT/PATCH of ability instances and attribute instances (scope: every formula on the character), and of **package** ability definitions and definition attributes (scope: that package's formulas; attribute renames also match `this.[X]` in the same ability). **Library definitions (no package) never check or rewrite formulas.** Definition rewrites never touch characters (copy-on-add).
+- `playground/Scratch` is currently a one-off converter from the old unbracketed syntax (dry run by default, `-- --apply` to write and recompute every character). The local DB had no formulas to convert.
+
 ## What is NOT done (in rough build order)
 
-1. **Resolution service:** an EF-backed `IFormulaContext`, a dependency graph, topological recompute, and a `/resolve` endpoint taking `{ changedAttributeId, newValue }` that recomputes only affected attributes.
-2. **Community:** postings, browse, copy, likes, lineage pruning. Published and community content works through ownerless copies plus postings (see above).
-3. **Groups:** users create groups with GMs. GMs choose which package(s) are allowed (or all packages and abilities). Members add characters made from a default character of an allowed package, and reference the GM's hosted package rather than having their own copy. GM rules control how much members can change their characters/ability instances, whether they can add, delete or change package abilities, whether members can see each other's characters, and more. GMs can edit members' characters in the group. Character sharing (`CharacterShare`) fits in here.
-4. **Frontend** (React + Tailwind).
-5. Email confirmation by link.
+1. **Community:** postings, browse, copy, likes, lineage pruning. Published and community content works through ownerless copies plus postings (see above).
+2. **Groups:** users create groups with GMs. GMs choose which package(s) are allowed (or all packages and abilities). Members add characters made from a default character of an allowed package, and reference the GM's hosted package rather than having their own copy. GM rules control how much members can change their characters/ability instances, whether they can add, delete or change package abilities, whether members can see each other's characters, and more. GMs can edit members' characters in the group. Character sharing (`CharacterShare`) fits in here.
+3. **Frontend** (React + Tailwind).
+4. Email confirmation by link.
 
 ## Migrations
 
@@ -154,11 +170,11 @@ dotnet ef migrations add <Name> --project src/TTRPGMaker.Data --startup-project 
 dotnet ef database update --project src/TTRPGMaker.Data --startup-project src/TTRPGMaker.Api
 ```
 
-When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `CharactersAndAbilityInstances`.
+When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `FormulaResolution`.
 
 ## Testing notes
 
-- xunit tests exist for the formula engine in `tests/TTRPGMaker.Tests/Formulas/` (lexer/parser, evaluator, dependency extractor, parser limits). There are no API tests yet. Adding some (for example `WebApplicationFactory` against a test database) would be valuable now that Claude Code can run them.
+- xunit tests exist for the formula engine in `tests/TTRPGMaker.Tests/Formulas/` (lexer/parser, evaluator, dependency extractor, parser limits, bracket names, rewriter, resolution engine): 62 tests. There are no API tests yet. Adding some (for example `WebApplicationFactory` against a test database) would be valuable now that Claude Code can run them.
 - Manual testing is in Postman against `http://localhost:5063`. Set the Body type to raw JSON, or you get a 415. The database must be migrated first (a missing `RefreshTokens` table once caused a 500 on register).
 
 ## Original-handoff items that changed

@@ -7,6 +7,7 @@ using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
+using TTRPGMaker.Formulas;
 
 namespace TTRPGMaker.Api.Characters;
 
@@ -23,10 +24,12 @@ namespace TTRPGMaker.Api.Characters;
 public class AbilityInstancesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly CharacterResolution _resolution;
 
-    public AbilityInstancesController(TTRPGMakerDbContext db)
+    public AbilityInstancesController(TTRPGMakerDbContext db, CharacterResolution resolution)
     {
         _db = db;
+        _resolution = resolution;
     }
 
     /// <summary>Every ability on the character: categorized ones in category order, then the uncategorized ones.</summary>
@@ -163,7 +166,11 @@ public class AbilityInstancesController : ControllerBase
             return Conflict(new ConflictResponse("Changed", "Something changed while adding the ability. Please try again."));
         }
 
-        return CreatedAtAction(nameof(Get), new { id = instance.Id }, AbilityInstanceResponse.From(instance));
+        // A new name on the sheet: formulas that reference it (or the replaced ability) change.
+        await _resolution.RecomputeAsync(characterId);
+
+        var response = await CharacterQueries.LoadAbilityResponse(_db, userId, instance.Id);
+        return CreatedAtAction(nameof(Get), new { id = instance.Id }, response);
     }
 
     /// <summary>
@@ -221,9 +228,13 @@ public class AbilityInstancesController : ControllerBase
         return ability is null ? NotFound() : AbilityInstanceResponse.From(ability);
     }
 
-    /// <summary>Full replace of the ability's own fields (its attributes have their own endpoints).</summary>
+    /// <summary>
+    /// Full replace of the ability's own fields (its attributes have their own
+    /// endpoints). A rename that formulas on the character use answers 409
+    /// UsedInFormulas until ?formulas=Rewrite or ?formulas=Keep is sent.
+    /// </summary>
     [HttpPut("api/ability-instances/{id:guid}")]
-    public async Task<ActionResult<AbilityInstanceResponse>> Update(Guid id, UpdateAbilityInstanceRequest request)
+    public async Task<ActionResult<AbilityInstanceResponse>> Update(Guid id, UpdateAbilityInstanceRequest request, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
         var error = Validate(request.Name, request.Description);
         if (error is not null)
@@ -231,13 +242,14 @@ public class AbilityInstancesController : ControllerBase
             return BadRequest(error);
         }
 
-        return await Apply(id, request.Name, request.Description);
+        return await Apply(id, request.Name, request.Description, formulas);
     }
 
     private static readonly string[] PatchableFields = { "name", "description" };
 
+    /// <summary>Partial update of name and description, with the same formula check as PUT.</summary>
     [HttpPatch("api/ability-instances/{id:guid}")]
-    public async Task<ActionResult<AbilityInstanceResponse>> Patch(Guid id, [FromBody] JsonElement body)
+    public async Task<ActionResult<AbilityInstanceResponse>> Patch(Guid id, [FromBody] JsonElement body, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
         var patch = PatchBody.TryParse(body, PatchableFields, out var parseError);
         if (patch is null)
@@ -280,24 +292,57 @@ public class AbilityInstancesController : ControllerBase
             return BadRequest(error);
         }
 
-        return await Apply(id, name, description);
+        return await Apply(id, name, description, formulas);
     }
 
-    private async Task<ActionResult<AbilityInstanceResponse>> Apply(Guid id, string name, string? description)
+    private async Task<ActionResult<AbilityInstanceResponse>> Apply(Guid id, string name, string? description, FormulaReferenceChoice? formulas)
     {
-        var ability = await CharacterQueries.LoadOwnedAbility(_db, User.RequireUserId(), id);
+        var userId = User.RequireUserId();
+        var ability = await CharacterQueries.LoadOwnedAbility(_db, userId, id);
         if (ability is null)
         {
             return NotFound();
         }
 
-        if (name != ability.Name)
+        var renamed = name != ability.Name;
+        if (renamed)
         {
             var clash = await _db.AbilityInstances
                 .FirstOrDefaultAsync(a => a.CharacterId == ability.CharacterId && a.Name == name && a.Id != id);
             if (clash is not null)
             {
                 return Conflict(NameTaken(name, clash.Id));
+            }
+
+            // Formulas on the character that reference the old name.
+            var affected = (await _db.AttributeInstances
+                    .Include(t => t.AbilityInstance)
+                    .Where(t => t.AbilityInstance.CharacterId == ability.CharacterId && t.Formula != null)
+                    .ToListAsync())
+                .Where(t => FormulaRewriter.ReferencesAbility(t.Formula!, ability.Name))
+                .ToList();
+
+            if (affected.Count > 0 && formulas is null)
+            {
+                return Conflict(FormulaRenames.UsedInFormulas($"'{ability.Name}'", affected
+                    .Select(t => new FormulaUsage(t.AbilityInstanceId, t.AbilityInstance.Name, t.Id, t.Name, t.Formula!))
+                    .ToList()));
+            }
+
+            if (formulas == FormulaReferenceChoice.Rewrite)
+            {
+                var maxLength = FieldValidation.MaxLength<AttributeInstance>(_db, nameof(AttributeInstance.Formula));
+                foreach (var attribute in affected)
+                {
+                    var rewritten = FormulaRewriter.RenameAbility(attribute.Formula!, ability.Name, name);
+                    var lengthError = FormulaRenames.CheckRewrittenLength(attribute.AbilityInstance.Name, attribute.Name, rewritten, maxLength);
+                    if (lengthError is not null)
+                    {
+                        return BadRequest(lengthError);
+                    }
+
+                    attribute.Formula = rewritten;
+                }
             }
         }
 
@@ -317,7 +362,14 @@ public class AbilityInstancesController : ControllerBase
             return Conflict(NameTaken(name, null));
         }
 
-        return AbilityInstanceResponse.From(ability);
+        if (renamed)
+        {
+            // Formulas find abilities by name, so the rename changes what they see.
+            await _resolution.RecomputeAsync(ability.CharacterId);
+        }
+
+        var response = await CharacterQueries.LoadAbilityResponse(_db, userId, id);
+        return response is null ? NotFound() : response;
     }
 
     /// <summary>
@@ -394,6 +446,7 @@ public class AbilityInstancesController : ControllerBase
             return stillExists ? Conflict("The list changed while deleting. Please try again.") : NoContent();
         }
 
+        await _resolution.RecomputeAsync(ability.CharacterId);
         return NoContent();
     }
 

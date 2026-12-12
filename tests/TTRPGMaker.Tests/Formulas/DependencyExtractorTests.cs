@@ -15,11 +15,11 @@ public class DependencyExtractorTests
     [Fact]
     public void FindsAllReferencesAcrossOperatorsAndFunctions()
     {
-        var refs = ExtractFrom("(Endurance.Score * 2) + this.Base + Level.Value");
+        var refs = ExtractFrom("([Endurance].[Score] * 2) + this.[Base] + [Level].[Value]");
 
         Assert.Equal(3, refs.Count);
         Assert.Contains(refs, r => r.AbilityName == "Endurance" && r.AttributeName == "Score");
-        Assert.Contains(refs, r => r.AbilityName == "this" && r.AttributeName == "Base");
+        Assert.Contains(refs, r => r.AbilityName == null && r.AttributeName == "Base");
         Assert.Contains(refs, r => r.AbilityName == "Level" && r.AttributeName == "Value");
     }
 
@@ -27,12 +27,12 @@ public class DependencyExtractorTests
     public void FindsReferencesInsideIfExpressions()
     {
         var refs = ExtractFrom(
-            "if Strength.Score > 20 then \"Large\" else if Strength.Score > 10 then \"Medium\" else this.Default");
+            "if [Strength].[Score] > 20 then \"Large\" else if [Strength].[Score] > 10 then \"Medium\" else this.[Default]");
 
-        // Strength.Score appears twice (condition of outer if, condition of inner if)
+        // [Strength].[Score] appears twice (condition of outer if, condition of inner if)
         Assert.Equal(3, refs.Count);
         Assert.Equal(2, refs.Count(r => r.AbilityName == "Strength" && r.AttributeName == "Score"));
-        Assert.Contains(refs, r => r.AbilityName == "this" && r.AttributeName == "Default");
+        Assert.Contains(refs, r => r.AbilityName == null && r.AttributeName == "Default");
     }
 
     [Fact]

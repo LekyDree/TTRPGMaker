@@ -29,13 +29,13 @@ public class LexerAndParserTests
     [Fact]
     public void ParsesAttributeReferences()
     {
-        var ast = Parse("this.Base + Strength.Modifier");
+        var ast = Parse("this.[Base] + [Strength].[Modifier]");
 
         var plus = Assert.IsType<BinaryOp>(ast);
         var left = Assert.IsType<AttributeReference>(plus.Left);
         var right = Assert.IsType<AttributeReference>(plus.Right);
 
-        Assert.Equal("this", left.AbilityName);
+        Assert.Null(left.AbilityName);
         Assert.Equal("Base", left.AttributeName);
         Assert.Equal("Strength", right.AbilityName);
         Assert.Equal("Modifier", right.AttributeName);
@@ -45,7 +45,7 @@ public class LexerAndParserTests
     public void ParsesNestedIfElseAsDanglingElseToNearestIf()
     {
         // else-if chains parse as nested IfExpressions in the Else branch
-        var ast = Parse("if a.b > 20 then \"Large\" else if a.b > 10 then \"Medium\" else \"Small\"");
+        var ast = Parse("if [a].[b] > 20 then \"Large\" else if [a].[b] > 10 then \"Medium\" else \"Small\"");
 
         var outer = Assert.IsType<IfExpression>(ast);
         Assert.IsType<StringLiteral>(outer.Then);
@@ -58,7 +58,7 @@ public class LexerAndParserTests
     [Fact]
     public void ParsesFunctionCallsWithMultipleArguments()
     {
-        var ast = Parse("max(0, a.b - c.d)");
+        var ast = Parse("max(0, [a].[b] - [c].[d])");
 
         var call = Assert.IsType<FunctionCall>(ast);
         Assert.Equal("max", call.Name);
@@ -91,14 +91,14 @@ public class LexerAndParserTests
     [Fact]
     public void ThrowsFriendlyErrorForMissingThen()
     {
-        var ex = Assert.Throws<FormulaException>(() => Parse("if a.b > 1 else \"x\""));
+        var ex = Assert.Throws<FormulaException>(() => Parse("if [a].[b] > 1 else \"x\""));
         Assert.Contains("'then'", ex.Message);
     }
 
     [Fact]
     public void ThrowsFriendlyErrorForBareIdentifier()
     {
-        // "Strength" by itself isn't valid - must be Strength.Something
+        // "Strength" by itself isn't valid - must be [Strength].[Something]
         var ex = Assert.Throws<FormulaException>(() => Parse("Strength + 1"));
         Assert.Contains("by itself isn't something I can use", ex.Message);
     }

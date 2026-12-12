@@ -49,7 +49,7 @@ public class EvaluatorTests
     [Fact]
     public void EvaluatesArithmeticWithFunctionCall()
     {
-        var result = Evaluate("floor((Strength.Score - 10) / 2)", "Strength", AttributeType.Number);
+        var result = Evaluate("floor(([Strength].[Score] - 10) / 2)", "Strength", AttributeType.Number);
 
         var number = Assert.IsType<FormulaValue.Number>(result);
         Assert.Equal(3, number.Value);
@@ -58,7 +58,7 @@ public class EvaluatorTests
     [Fact]
     public void ResolvesThisAsTheOwningAbility()
     {
-        var result = Evaluate("this.Base + Agility.Modifier", "Acrobatics", AttributeType.Number);
+        var result = Evaluate("this.[Base] + [Agility].[Modifier]", "Acrobatics", AttributeType.Number);
 
         var number = Assert.IsType<FormulaValue.Number>(result);
         Assert.Equal(3, number.Value); // 1 + 2
@@ -67,7 +67,7 @@ public class EvaluatorTests
     [Fact]
     public void ConcatenatesMixedTypesIntoText()
     {
-        var result = Evaluate("\"HP: \" & this.Current & \" / \" & this.Max", "Health", AttributeType.String);
+        var result = Evaluate("\"HP: \" & this.[Current] & \" / \" & this.[Max]", "Health", AttributeType.String);
 
         var text = Assert.IsType<FormulaValue.Text>(result);
         Assert.Equal("HP: 0 / 30", text.Value);
@@ -76,7 +76,7 @@ public class EvaluatorTests
     [Fact]
     public void EvaluatesBooleanComparison()
     {
-        var result = Evaluate("this.Current > 0", "Health", AttributeType.Boolean);
+        var result = Evaluate("this.[Current] > 0", "Health", AttributeType.Boolean);
 
         var boolean = Assert.IsType<FormulaValue.Boolean>(result);
         Assert.False(boolean.Value);
@@ -88,7 +88,7 @@ public class EvaluatorTests
         var options = new[] { "Small", "Medium", "Large" };
 
         var result = Evaluate(
-            "if Strength.Score > 20 then \"Large\" else if Strength.Score > 10 then \"Medium\" else \"Small\"",
+            "if [Strength].[Score] > 20 then \"Large\" else if [Strength].[Score] > 10 then \"Medium\" else \"Small\"",
             "Strength",
             AttributeType.Enum,
             options);
@@ -98,8 +98,8 @@ public class EvaluatorTests
     }
 
     [Theory]
-    [InlineData("Strenght.Modifier", "Did you mean 'Strength'?")]
-    [InlineData("Strength.Modifer", "Did you mean 'Modifier'?")]
+    [InlineData("[Strenght].[Modifier]", "Did you mean [Strength]?")]
+    [InlineData("[Strength].[Modifer]", "Did you mean [Modifier]?")]
     public void SuggestsCorrectionsForTypos(string formula, string expectedSuggestion)
     {
         var ex = Assert.Throws<FormulaException>(
@@ -112,7 +112,7 @@ public class EvaluatorTests
     public void PlusOnTextSuggestsConcatOperator()
     {
         var ex = Assert.Throws<FormulaException>(
-            () => Evaluate("\"HP: \" + this.Current", "Health", AttributeType.String));
+            () => Evaluate("\"HP: \" + this.[Current]", "Health", AttributeType.String));
 
         Assert.Contains("'&' instead of '+'", ex.Message);
     }
@@ -121,7 +121,7 @@ public class EvaluatorTests
     public void DivisionByZeroThrowsFriendlyError()
     {
         var ex = Assert.Throws<FormulaException>(
-            () => Evaluate("this.Current / 0", "Health", AttributeType.Number));
+            () => Evaluate("this.[Current] / 0", "Health", AttributeType.Number));
 
         Assert.Contains("divides by zero", ex.Message);
     }
@@ -158,7 +158,7 @@ public class EvaluatorTests
     {
         // This formula produces a number, but we're saying the attribute is a string
         var ex = Assert.Throws<FormulaException>(
-            () => Evaluate("Strength.Score", "Strength", AttributeType.String));
+            () => Evaluate("[Strength].[Score]", "Strength", AttributeType.String));
 
         Assert.Contains("expects text", ex.Message);
     }

@@ -151,6 +151,7 @@ public record AttributeInstanceResponse(
     AttributeType Type,
     string? Value,
     string? Formula,
+    string? FormulaError,
     bool IsDisplayedInCard,
     int DisplayOrder,
     List<EnumInstanceOptionResponse> EnumOptions)
@@ -163,10 +164,22 @@ public record AttributeInstanceResponse(
         attribute.Type,
         attribute.Value,
         attribute.Formula,
+        attribute.FormulaError,
         attribute.IsDisplayedInCard,
         attribute.DisplayOrder,
         attribute.EnumOptions.OrderBy(o => o.DisplayOrder).ThenBy(o => o.Id).Select(EnumInstanceOptionResponse.From).ToList());
 }
+
+/// <summary>
+/// Sets a plain attribute's value. Checked like a default value: a Number must
+/// be a plain number (normalized, blank becomes "0"), a Boolean true or false
+/// (blank becomes "false"), an Enum one of its options. Refused for formula
+/// attributes, whose value comes from the formula.
+/// </summary>
+public record SetAttributeValueRequest([property: JsonRequired] string? Value);
+
+/// <summary>An attribute whose value or formula error changed, as returned by PUT .../value.</summary>
+public record AttributeValueChange(Guid Id, Guid AbilityInstanceId, string? Value, string? FormulaError);
 
 // ----- Enum instance options -----
 

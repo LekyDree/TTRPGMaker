@@ -57,6 +57,7 @@ public class AttributeInstanceConfiguration : IEntityTypeConfiguration<Attribute
         builder.Property(a => a.Description).HasMaxLength(2000);
         builder.Property(a => a.Value).HasMaxLength(1000);
         builder.Property(a => a.Formula).HasMaxLength(2000);
+        builder.Property(a => a.FormulaError).HasMaxLength(2000);
 
         builder.Property(a => a.Type).HasConversion<string>().HasMaxLength(20);
 

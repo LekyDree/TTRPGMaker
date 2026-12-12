@@ -339,6 +339,9 @@ public sealed class Parser
             case TokenType.If:
                 return ParseIfExpression();
 
+            case TokenType.Name:
+                return ParseNamedReference();
+
             case TokenType.Identifier:
                 return ParseIdentifierExpression();
 
@@ -362,7 +365,7 @@ public sealed class Parser
                 throw new FormulaException(
                     $"I wasn't expecting '{token.Text}' here. Expected a number, some " +
                     "text in quotes, true/false, an attribute reference like " +
-                    "AbilityName.AttributeName, or 'if'.",
+                    "[AbilityName].[AttributeName], or 'if'.",
                     token.Position);
         }
     }
@@ -410,13 +413,34 @@ public sealed class Parser
     }
 
     /// <summary>
-    /// Parses something that starts with an identifier. This is either:
+    /// Parses <c>[AbilityName].[AttributeName]</c>, starting at the first name.
+    /// </summary>
+    private AstNode ParseNamedReference()
+    {
+        var abilityToken = Advance();
+
+        if (!Match(TokenType.Dot))
+        {
+            throw new FormulaException(
+                $"{abilityToken.Text} needs an attribute after it, like {abilityToken.Text}.[SomeAttribute].",
+                abilityToken.Position);
+        }
+
+        var attributeToken = ExpectAttributeName(abilityToken.Text);
+
+        return new AttributeReference(abilityToken.StringValue!, attributeToken.StringValue!)
+        {
+            Position = abilityToken.Position
+        };
+    }
+
+    /// <summary>
+    /// Parses something that starts with a bare word. This is either:
     ///   - a function call:        <c>floor(...)</c>
-    ///   - an attribute reference: <c>AbilityName.AttributeName</c>
-    ///                              (including <c>this.AttributeName</c>)
+    ///   - a self reference:       <c>this.[AttributeName]</c>
     ///
-    /// A bare identifier with neither a following "(" nor "." is an error -
-    /// our language has no concept of a standalone name.
+    /// Ability and attribute names must be in brackets, so any other bare
+    /// word is an error - with a hint if it looks like an unbracketed name.
     /// </summary>
     private AstNode ParseIdentifierExpression()
     {
@@ -427,22 +451,47 @@ public sealed class Parser
             return ParseFunctionCall(nameToken);
         }
 
-        if (Match(TokenType.Dot))
+        if (nameToken.Text == "this")
         {
-            var attrToken = Expect(TokenType.Identifier,
-                $"I expected an attribute name after '{nameToken.Text}.', like " +
-                $"'{nameToken.Text}.SomeAttribute'.");
-
-            return new AttributeReference(nameToken.Text, attrToken.Text)
+            if (!Match(TokenType.Dot))
             {
-                Position = nameToken.Position
-            };
+                throw new FormulaException(
+                    "'this' needs an attribute after it, like this.[SomeAttribute].",
+                    nameToken.Position);
+            }
+
+            var attributeToken = ExpectAttributeName("this");
+            return new AttributeReference(null, attributeToken.StringValue!) { Position = nameToken.Position };
+        }
+
+        if (Check(TokenType.Dot))
+        {
+            var attributeHint = _tokens.Count > _pos + 1 && _tokens[_pos + 1].Type == TokenType.Identifier
+                ? _tokens[_pos + 1].Text
+                : "SomeAttribute";
+            throw new FormulaException(
+                $"Names in formulas go in square brackets. Did you mean [{nameToken.Text}].[{attributeHint}]?",
+                nameToken.Position);
         }
 
         throw new FormulaException(
-            $"'{nameToken.Text}' by itself isn't something I can use. Did you mean " +
-            $"to reference an attribute, like '{nameToken.Text}.SomeAttribute'?",
+            $"'{nameToken.Text}' by itself isn't something I can use. If it's an ability, put its name " +
+            $"in square brackets and add an attribute, like [{nameToken.Text}].[SomeAttribute].",
             nameToken.Position);
+    }
+
+    /// <summary>Expects the bracketed attribute name after "X.", with a hint if it isn't bracketed.</summary>
+    private Token ExpectAttributeName(string before)
+    {
+        if (Check(TokenType.Name))
+        {
+            return Advance();
+        }
+
+        var hint = Current.Type == TokenType.Identifier ? Current.Text : "SomeAttribute";
+        throw new FormulaException(
+            $"I expected an attribute name in square brackets after '{before}.', like {before}.[{hint}].",
+            Current.Position);
     }
 
     /// <summary>

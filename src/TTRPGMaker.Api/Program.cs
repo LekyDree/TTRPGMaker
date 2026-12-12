@@ -25,6 +25,9 @@ builder.Services.AddDbContext<TTRPGMakerDbContext>(options =>
 
 builder.Services.AddSingleton<TokenService>();
 
+// Keeps characters' formula values and dependency rows up to date (see CharacterResolution).
+builder.Services.AddScoped<TTRPGMaker.Api.Characters.CharacterResolution>();
+
 // JWT bearer auth for the access token. The signing key here comes from
 // appsettings.Development.json for local dev (already gitignored, same
 // as the DB connection string) - in a real deployment this needs to come
