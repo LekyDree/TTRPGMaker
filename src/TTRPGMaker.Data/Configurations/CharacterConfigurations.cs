@@ -30,9 +30,11 @@ public class CharacterConfiguration : IEntityTypeConfiguration<Character>
         // deal with those characters first (or we add an "archive" concept
         // later) - this just stops an accidental delete from wiping out
         // other users' characters.
+        // Optional (standalone characters have no package).
         builder.HasOne(c => c.Package)
             .WithMany(p => p.Characters)
             .HasForeignKey(c => c.PackageId)
+            .IsRequired(false)
             .OnDelete(DeleteBehavior.Restrict);
 
         // Soft reference to the template this character was created from -
@@ -52,6 +54,9 @@ public class CharacterCategoryConfiguration : IEntityTypeConfiguration<Character
         builder.Property(c => c.Id).HasDefaultValueSql("gen_random_uuid()");
 
         builder.Property(c => c.Name).IsRequired().HasMaxLength(100);
+
+        // Category names are unique within a character (case-sensitive).
+        builder.HasIndex(c => new { c.CharacterId, c.Name }).IsUnique();
 
         builder.HasOne(c => c.Character)
             .WithMany(ch => ch.Categories)

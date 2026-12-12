@@ -16,6 +16,9 @@ public class AbilityInstanceConfiguration : IEntityTypeConfiguration<AbilityInst
 
         builder.Property(a => a.CreatedAt).HasDefaultValueSql("now()");
 
+        // Ability names are unique within a character (case-sensitive) - formulas look abilities up by name.
+        builder.HasIndex(a => new { a.CharacterId, a.Name }).IsUnique();
+
         builder.HasOne(a => a.Character)
             .WithMany(c => c.Abilities)
             .HasForeignKey(a => a.CharacterId)
@@ -56,6 +59,9 @@ public class AttributeInstanceConfiguration : IEntityTypeConfiguration<Attribute
         builder.Property(a => a.Formula).HasMaxLength(2000);
 
         builder.Property(a => a.Type).HasConversion<string>().HasMaxLength(20);
+
+        // Attribute names are unique within an ability instance, like on definitions.
+        builder.HasIndex(a => new { a.AbilityInstanceId, a.Name }).IsUnique();
 
         builder.HasOne(a => a.AbilityInstance)
             .WithMany(ai => ai.Attributes)

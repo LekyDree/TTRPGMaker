@@ -116,9 +116,10 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasIndex("CategoryId");
 
-                    b.HasIndex("CharacterId");
-
                     b.HasIndex("SourceId");
+
+                    b.HasIndex("CharacterId", "Name")
+                        .IsUnique();
 
                     b.ToTable("AbilityInstances");
                 });
@@ -315,7 +316,8 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("AbilityInstanceId");
+                    b.HasIndex("AbilityInstanceId", "Name")
+                        .IsUnique();
 
                     b.ToTable("AttributeInstances");
                 });
@@ -343,7 +345,7 @@ namespace TTRPGMaker.Data.Migrations
                     b.Property<Guid?>("OwnerId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("PackageId")
+                    b.Property<Guid?>("PackageId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
@@ -382,7 +384,8 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CharacterId");
+                    b.HasIndex("CharacterId", "Name")
+                        .IsUnique();
 
                     b.ToTable("CharacterCategories");
                 });
@@ -1014,8 +1017,7 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.Package", "Package")
                         .WithMany("Characters")
                         .HasForeignKey("PackageId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("DefaultCharacter");
 

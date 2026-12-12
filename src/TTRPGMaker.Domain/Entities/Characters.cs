@@ -3,8 +3,10 @@ namespace TTRPGMaker.Domain;
 /// <summary>
 /// A real character belonging to a user. Built either from a
 /// <see cref="DefaultCharacter"/> template (in which case
-/// <see cref="DefaultCharacterId"/> is set and its categories/abilities
-/// were copied in at creation time) or from scratch.
+/// <see cref="PackageId"/> and <see cref="DefaultCharacterId"/> are set and
+/// the template's categories/abilities were copied in at creation time) or
+/// from scratch, standalone (no package). Any ability the user owns can be
+/// added to any of their characters. Ability names are unique per character.
 ///
 /// <see cref="OwnerId"/> is nullable, same reasoning as
 /// <see cref="AbilityDefinition.OwnerId"/> and <see cref="Package.OwnerId"/>:
@@ -23,8 +25,9 @@ public class Character : IHasUpdatedAt
     public Guid? OwnerId { get; set; }
     public User? Owner { get; set; }
 
-    public Guid PackageId { get; set; }
-    public Package Package { get; set; } = null!;
+    /// <summary>The package this character was created from (via one of its templates), or null for a standalone character.</summary>
+    public Guid? PackageId { get; set; }
+    public Package? Package { get; set; }
 
     /// <summary>The template this character was created from, if any.</summary>
     public Guid? DefaultCharacterId { get; set; }

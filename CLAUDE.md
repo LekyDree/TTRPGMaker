@@ -50,7 +50,7 @@ Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, wh
 - **Default characters live in packages.** A package has one or more `DefaultCharacter` templates, each with categories and starting abilities. `DefaultCharacterAbility.AbilityId` is a **Cascade** FK: deleting an ability removes it from default characters.
 - **Attribute types:** Number, String, Boolean, Enum. Enum options are separate tables (`EnumOptions` for definitions, `EnumInstanceOptions` for instances, which the character owner can edit independently).
 - **Formulas can produce any of the four types.** A formula fully determines its attribute's value: no manual editing when one is present. `AttributeInstance.Value` holds the current value (user-edited, or the last computed result when a formula exists).
-- **Character sharing:** `CharacterShare` join table, `View` / `Edit` permission.
+- **Character sharing:** `CharacterShare` join table, `View` / `Edit` permission. No endpoints yet: sharing will come with **groups** (see the NOT-done list).
 - No PDF export planned.
 
 ### Ownership, publishing and community (designed and in the schema, endpoints not built)
@@ -126,11 +126,24 @@ Code in `src/TTRPGMaker.Api/DefaultCharacters/`. Ownership is checked through th
 - `/api/default-characters/{id}/abilities`: list, get, POST `{ abilityId, categoryId? }`, `POST .../{entryId}/move` `{ categoryId }` (null = uncategorized, appends), `PUT .../order` `{ categoryId, ids }` (one group), DELETE.
 - Rules: template names unique per package, category names unique per template (both case-sensitive, unique indexes). An ability appears at most once per template (unique `(DefaultCharacterId, AbilityId)`, 409 `AlreadyInDefaultCharacter`) and must be in the template's package (400 otherwise).
 
+## Characters and ability instances (done and tested)
+
+Code in `src/TTRPGMaker.Api/Characters/`. Everything is scoped to the character's owner.
+
+- `Character.PackageId` is nullable. A character is either created from a default-character template (`{ name, defaultCharacterId }`: sets `PackageId` and `DefaultCharacterId`, copies categories and snapshots every ability into its category/position) or standalone (`{ name }`, no package). Creating "from a package" always goes through a template. Character names don't have to be unique. Only the name is editable (PUT, no PATCH).
+- **Any ability the user owns can be added to any of their characters.** Restricting what can be added belongs to the future groups feature (GM rules), not packages.
+- Ability names are unique per character (unique index `(CharacterId, Name)`), because formulas look abilities up by name. Adding an ability whose name is taken returns 409 `NameConflict` (with `conflictingAbilityId` = the existing instance) until `onNameConflict` is `Replace` (delete the existing one; the new one takes its category and position) or `KeepBoth` (new one is named `"X (2)"`, `"X (3)"`... via `CopyNaming.UniqueNumberedName`). Renames that clash are a plain 409.
+- Custom abilities (no `SourceId`) can be created directly on a character.
+- Everything on an instance is editable: name, description, attributes (name, description, type, formula, shown-in-card; full CRUD + order) and enum options (CRUD + order). Attribute names are unique per ability instance.
+- **Values:** plain attributes start at the definition's default (custom attributes at their type's blank: `"0"`, `"false"`, null, or the first enum option once one exists). Formula attributes have no value until the resolution service computes one. Changing type or removing a formula resets the value to the blank; changing away from Enum deletes the options. Values are NOT editable through these endpoints: that is `/resolve`'s job. `AttributeDependency` rows are not populated yet either (resolution service).
+- Deleting a character category deletes the abilities in it. Category names are unique per character.
+- Routes: `/api/characters` (list with `?packageId=`, create), `/api/characters/{id}` (GET whole sheet, PUT, DELETE), `/api/characters/{id}/categories` (list, get, create, PUT, order, delete), `/api/characters/{id}/abilities` (list, POST add, `PUT .../order` `{ categoryId, ids }`), `/api/ability-instances/{id}` (GET, PUT, PATCH, DELETE, `POST .../move` `{ categoryId }`), `/api/ability-instances/{id}/attributes` (list, get, create, PUT, PATCH, order, delete), `/api/attribute-instances/{id}/enum-options` (list, create, PUT, order, delete).
+
 ## What is NOT done (in rough build order)
 
 1. **Resolution service:** an EF-backed `IFormulaContext`, a dependency graph, topological recompute, and a `/resolve` endpoint taking `{ changedAttributeId, newValue }` that recomputes only affected attributes.
-2. **Characters and ability instances:** the snapshot/copy-on-add logic, categories, attribute instances, instance-side enum options, sharing.
-3. **Community:** postings, browse, copy, likes, lineage pruning. Published and community content works through ownerless copies plus postings (see above).
+2. **Community:** postings, browse, copy, likes, lineage pruning. Published and community content works through ownerless copies plus postings (see above).
+3. **Groups:** users create groups with GMs. GMs choose which package(s) are allowed (or all packages and abilities). Members add characters made from a default character of an allowed package, and reference the GM's hosted package rather than having their own copy. GM rules control how much members can change their characters/ability instances, whether they can add, delete or change package abilities, whether members can see each other's characters, and more. GMs can edit members' characters in the group. Character sharing (`CharacterShare`) fits in here.
 4. **Frontend** (React + Tailwind).
 5. Email confirmation by link.
 
@@ -141,7 +154,7 @@ dotnet ef migrations add <Name> --project src/TTRPGMaker.Data --startup-project 
 dotnet ef database update --project src/TTRPGMaker.Data --startup-project src/TTRPGMaker.Api
 ```
 
-When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `DefaultCharactersOptionalCategories`.
+When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `CharactersAndAbilityInstances`.
 
 ## Testing notes
 
