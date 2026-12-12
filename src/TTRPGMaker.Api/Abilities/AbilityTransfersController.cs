@@ -22,7 +22,11 @@ public class AbilityTransfersController : ControllerBase
     }
 
     [HttpPost("move")]
-    public async Task<ActionResult<AbilityResponse>> Move(Guid id, MoveAbilityRequest request)
+    public async Task<ActionResult<AbilityResponse>> Move(
+        Guid id,
+        MoveAbilityRequest request,
+        [FromQuery] bool replaceExisting = false,
+        [FromQuery] DefaultCharacterChoice? defaultCharacters = null)
     {
         var userId = User.RequireUserId();
 
@@ -50,10 +54,10 @@ public class AbilityTransfersController : ControllerBase
                 .FirstOrDefaultAsync(a => a.PackageId == target && a.Name == ability.Name && a.Id != id);
         }
 
-        if (existing is not null && !request.ReplaceExisting)
+        if (existing is not null && !replaceExisting)
         {
             return Conflict(new ConflictResponse("NameConflict",
-                $"The target package already has an ability named '{ability.Name}'.", existing.Id));
+                $"The target package already has an ability named '{ability.Name}'. Resend with '?replaceExisting=true' to replace it.", existing.Id));
         }
 
         if (existing is not null && await _db.AbilityInstances.AnyAsync(i => i.SourceId == existing.Id))
@@ -72,11 +76,11 @@ public class AbilityTransfersController : ControllerBase
             ? new List<DefaultCharacterAbility>()
             : await DefaultCharacterUsages.FindEntries(_db, existing.Id);
 
-        if ((movedEntries.Count > 0 || replacedEntries.Count > 0) && request.DefaultCharacters is null)
+        if ((movedEntries.Count > 0 || replacedEntries.Count > 0) && defaultCharacters is null)
         {
             return Conflict(new ConflictResponse("UsedInDefaultCharacters",
                 "An ability involved in this move is used in one or more default characters. " +
-                "Resend with 'defaultCharacters' set to 'Remove' or 'ReplaceWithMoved' to continue.",
+                "Resend with '?defaultCharacters=Remove' or '?defaultCharacters=ReplaceWithMoved' to continue.",
                 existing?.Id,
                 DefaultCharacterUsages.ToUsages(movedEntries.Concat(replacedEntries))));
         }
@@ -86,7 +90,7 @@ public class AbilityTransfersController : ControllerBase
         {
             _db.DefaultCharacterAbilities.RemoveRange(movedEntries);
 
-            if (request.DefaultCharacters == DefaultCharacterChoice.ReplaceWithMoved)
+            if (defaultCharacters == DefaultCharacterChoice.ReplaceWithMoved)
             {
                 foreach (var entry in replacedEntries)
                 {
@@ -132,7 +136,11 @@ public class AbilityTransfersController : ControllerBase
     /// different package keeps the name, and a name clash there is handled like a move.
     /// </summary>
     [HttpPost("copy")]
-    public async Task<ActionResult<AbilityResponse>> Copy(Guid id, CopyAbilityRequest request)
+    public async Task<ActionResult<AbilityResponse>> Copy(
+        Guid id,
+        CopyAbilityRequest request,
+        [FromQuery] bool replaceExisting = false,
+        [FromQuery] DefaultCharacterChoice? defaultCharacters = null)
     {
         var userId = User.RequireUserId();
 
@@ -167,10 +175,10 @@ public class AbilityTransfersController : ControllerBase
         {
             existing = await _db.AbilityDefinitions.FirstOrDefaultAsync(a => a.PackageId == target && a.Name == name);
 
-            if (existing is not null && !request.ReplaceExisting)
+            if (existing is not null && !replaceExisting)
             {
                 return Conflict(new ConflictResponse("NameConflict",
-                    $"The target package already has an ability named '{name}'.", existing.Id));
+                    $"The target package already has an ability named '{name}'. Resend with '?replaceExisting=true' to replace it.", existing.Id));
             }
 
             if (existing is not null && await _db.AbilityInstances.AnyAsync(i => i.SourceId == existing.Id))
@@ -184,11 +192,11 @@ public class AbilityTransfersController : ControllerBase
             ? new List<DefaultCharacterAbility>()
             : await DefaultCharacterUsages.FindEntries(_db, existing.Id);
 
-        if (replacedEntries.Count > 0 && request.DefaultCharacters is null)
+        if (replacedEntries.Count > 0 && defaultCharacters is null)
         {
             return Conflict(new ConflictResponse("UsedInDefaultCharacters",
                 "The ability to be replaced is used in one or more default characters. " +
-                "Resend with 'defaultCharacters' set to 'Remove' or 'ReplaceWithMoved' to continue.",
+                "Resend with '?defaultCharacters=Remove' or '?defaultCharacters=ReplaceWithMoved' to continue.",
                 existing!.Id,
                 DefaultCharacterUsages.ToUsages(replacedEntries)));
         }
@@ -224,7 +232,7 @@ public class AbilityTransfersController : ControllerBase
 
             if (existing is not null)
             {
-                if (request.DefaultCharacters == DefaultCharacterChoice.ReplaceWithMoved)
+                if (defaultCharacters == DefaultCharacterChoice.ReplaceWithMoved)
                 {
                     foreach (var entry in replacedEntries)
                     {

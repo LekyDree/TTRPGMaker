@@ -71,14 +71,13 @@ public enum NameConflictChoice
 /// left out: creates a custom ability with no source; Name is required.
 /// CategoryId null (or left out) means uncategorized. The ability goes at the
 /// end of its group. If the name is already on the character the API answers
-/// 409 NameConflict until OnNameConflict says what to do.
+/// 409 NameConflict until ?onNameConflict=Replace or ?onNameConflict=KeepBoth is sent.
 /// </summary>
 public record AddAbilityInstanceRequest(
     Guid? SourceAbilityId = null,
     string? Name = null,
     string? Description = null,
-    Guid? CategoryId = null,
-    NameConflictChoice? OnNameConflict = null);
+    Guid? CategoryId = null);
 
 /// <summary>PUT replaces the ability's own fields: every field must be present (null is fine for Description).</summary>
 public record UpdateAbilityInstanceRequest(

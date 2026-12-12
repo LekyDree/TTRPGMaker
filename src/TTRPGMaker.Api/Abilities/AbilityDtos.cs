@@ -74,26 +74,20 @@ public enum DefaultCharacterChoice
 /// <summary>
 /// PackageId null means "move to the personal library". If the target package
 /// already has an ability with the same name the API answers 409 NameConflict;
-/// send again with ReplaceExisting = true to delete that ability and take its place.
+/// resend with ?replaceExisting=true to delete that ability and take its place.
 /// If default characters are affected the API answers 409 UsedInDefaultCharacters
-/// until DefaultCharacters says what to do.
+/// until ?defaultCharacters=Remove or ?defaultCharacters=ReplaceWithMoved is sent.
 /// </summary>
-public record MoveAbilityRequest(
-    [property: JsonRequired] Guid? PackageId,
-    bool ReplaceExisting = false,
-    DefaultCharacterChoice? DefaultCharacters = null);
+public record MoveAbilityRequest([property: JsonRequired] Guid? PackageId);
 
 /// <summary>
 /// PackageId null means "copy into the personal library". Copying into the
 /// ability's own package or library adds "Copy" to the name. Copying into a
 /// different package keeps the name; if that package already has the name the
-/// API answers 409 NameConflict, exactly like a move (send ReplaceExisting to
-/// replace it, and DefaultCharacters if it's used in default characters).
+/// API answers 409 NameConflict, exactly like a move (send ?replaceExisting=true
+/// to replace it, and ?defaultCharacters=... if it's used in default characters).
 /// </summary>
-public record CopyAbilityRequest(
-    [property: JsonRequired] Guid? PackageId,
-    bool ReplaceExisting = false,
-    DefaultCharacterChoice? DefaultCharacters = null);
+public record CopyAbilityRequest([property: JsonRequired] Guid? PackageId);
 
 // ----- Attributes -----
 

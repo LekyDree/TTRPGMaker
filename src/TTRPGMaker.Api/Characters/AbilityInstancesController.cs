@@ -49,10 +49,13 @@ public class AbilityInstancesController : ControllerBase
     /// Adds an ability: a copy of SourceAbilityId, or a custom one (Name
     /// required) when that's left out. If the name is already on the character
     /// the answer is 409 NameConflict (with the existing ability's id) until
-    /// OnNameConflict is Replace or KeepBoth.
+    /// ?onNameConflict=Replace or ?onNameConflict=KeepBoth is sent.
     /// </summary>
     [HttpPost("api/characters/{characterId:guid}/abilities")]
-    public async Task<ActionResult<AbilityInstanceResponse>> Add(Guid characterId, AddAbilityInstanceRequest request)
+    public async Task<ActionResult<AbilityInstanceResponse>> Add(
+        Guid characterId,
+        AddAbilityInstanceRequest request,
+        [FromQuery] NameConflictChoice? onNameConflict = null)
     {
         var userId = User.RequireUserId();
         if (!await CharacterQueries.IsOwned(_db, userId, characterId))
@@ -105,12 +108,12 @@ public class AbilityInstancesController : ControllerBase
         var existing = await _db.AbilityInstances.FirstOrDefaultAsync(a => a.CharacterId == characterId && a.Name == name);
         if (existing is not null)
         {
-            switch (request.OnNameConflict)
+            switch (onNameConflict)
             {
                 case null:
                     return Conflict(new ConflictResponse("NameConflict",
                         $"This character already has an ability named '{name}'. " +
-                        "Resend with 'onNameConflict' set to 'Replace' or 'KeepBoth' to continue.",
+                        "Resend with '?onNameConflict=Replace' or '?onNameConflict=KeepBoth' to continue.",
                         existing.Id));
 
                 case NameConflictChoice.KeepBoth:
