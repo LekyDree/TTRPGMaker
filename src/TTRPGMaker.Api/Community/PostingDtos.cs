@@ -12,8 +12,8 @@ public record RequiredPackageRequest(
     [property: JsonRequired] PackageRequirement Requirement);
 
 /// <summary>
-/// Publishes one of your items. With no collaborators it goes live at once;
-/// with collaborators it is a draft until they all accept and you publish it.
+/// Saves a draft posting of one of your items (or, with ?publish=true, saves
+/// and publishes it in one step).
 /// </summary>
 public record CreatePostingRequest(
     [property: JsonRequired] PostingKind Kind,
@@ -23,7 +23,7 @@ public record CreatePostingRequest(
     List<string>? Collaborators = null,
     RequiredPackageRequest? RequiredPackage = null);
 
-/// <summary>A new version, snapshotted from an item of the posting's kind.</summary>
+/// <summary>A draft of a new version, snapshotted from an item of the posting's kind (?publish=true to publish it at once).</summary>
 public record CreateVersionRequest(
     [property: JsonRequired] Guid SourceId,
     string? ReleaseNotes = null,
@@ -32,7 +32,15 @@ public record CreateVersionRequest(
 
 public record InviteCollaboratorRequest(string? Username);
 
-public record SetPostingTagsRequest([property: JsonRequired] List<string> Tags);
+/// <summary>
+/// PUT .../draft: replaces the draft's content with a fresh snapshot of the
+/// source, and its release notes and required package. Collaborators are
+/// managed with the collaborator endpoints.
+/// </summary>
+public record UpdateDraftRequest(
+    [property: JsonRequired] Guid SourceId,
+    [property: JsonRequired] string? ReleaseNotes,
+    [property: JsonRequired] RequiredPackageRequest? RequiredPackage);
 
 /// <summary>Version defaults to the latest. PackageId is for abilities only: the package to download into (null = your library).</summary>
 public record DownloadRequest(int? Version = null, Guid? PackageId = null);
@@ -74,6 +82,11 @@ public record UserRef(Guid Id, string Username);
 
 public record RequiredPackageResponse(Guid PostingId, string Name, PostingStatus Status, PackageRequirement Requirement);
 
+/// <summary>
+/// A version. SourceId, FormulaErrors and ExternalReferences are only set on
+/// the pending draft: the item it was taken from and what its formula checks
+/// found (errors block publishing; outside references need acknowledging).
+/// </summary>
 public record VersionSummary(
     Guid Id,
     int VersionNumber,
@@ -81,9 +94,12 @@ public record VersionSummary(
     string? ReleaseNotes,
     DateTimeOffset CreatedAt,
     DateTimeOffset? PublishedAt,
-    RequiredPackageResponse? RequiredPackage);
+    RequiredPackageResponse? RequiredPackage,
+    Guid? SourceId,
+    List<FormulaProblem>? FormulaErrors,
+    List<ExternalReference>? ExternalReferences);
 
-/// <summary>One version with its snapshot. Content is null once the posting is deleted.</summary>
+/// <summary>One version with its snapshot. Content is null once the posting is deleted. Draft-only fields as in <see cref="VersionSummary"/>.</summary>
 public record VersionResponse(
     Guid Id,
     int VersionNumber,
@@ -92,6 +108,9 @@ public record VersionResponse(
     DateTimeOffset CreatedAt,
     DateTimeOffset? PublishedAt,
     RequiredPackageResponse? RequiredPackage,
+    Guid? SourceId,
+    List<FormulaProblem>? FormulaErrors,
+    List<ExternalReference>? ExternalReferences,
     JsonElement? Content);
 
 public record CollaboratorResponse(Guid UserId, string Username, CollaboratorStatus Status, DateTimeOffset InvitedAt, DateTimeOffset? RespondedAt);
@@ -167,7 +186,7 @@ public record NotificationResponse(
     DateTimeOffset CreatedAt,
     DateTimeOffset? ReadAt);
 
-/// <summary>A 400/409 body for publishing problems: formula errors (400) or outside references (409 ExternalReferences).</summary>
+/// <summary>A 400/409 body for publishing problems: formula errors (400), outside references (409 ExternalReferences) or pending collaborators (409 CollaboratorsPending).</summary>
 public record PublishProblemResponse(
     string Code,
     string Message,

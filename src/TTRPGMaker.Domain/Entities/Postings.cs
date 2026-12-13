@@ -106,6 +106,20 @@ public class PostingVersion
     /// </summary>
     public List<Guid> OriginPostingIds { get; set; } = new();
 
+    /// <summary>
+    /// The publisher's item the snapshot was taken from (an ability, package or
+    /// character id, depending on the posting's kind). A soft reference with no
+    /// FK: the item may be changed or deleted after the snapshot is taken.
+    /// </summary>
+    public Guid? SourceId { get; set; }
+
+    /// <summary>
+    /// The formula checks run on the snapshot when it was taken (jsonb: formula
+    /// errors and outside references). Shown on the draft, and enforced when
+    /// it's published.
+    /// </summary>
+    public string? Checks { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     /// <summary>Null while this is the posting's pending draft.</summary>

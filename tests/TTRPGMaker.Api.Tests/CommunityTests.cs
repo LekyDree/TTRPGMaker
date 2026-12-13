@@ -21,7 +21,11 @@ public class CommunityTests : ApiTest
         return ability;
     }
 
-    private static async Task<ApiResponse> Publish(ApiClient api, string kind, string sourceId, object? extra = null, string query = "")
+    /// <summary>Saves and publishes in one step (?publish=true). query adds more parameters, e.g. "?acknowledgeWarnings=true".</summary>
+    private static Task<ApiResponse> Publish(ApiClient api, string kind, string sourceId, object? extra = null, string query = "") =>
+        SaveDraft(api, kind, sourceId, extra, "?publish=true" + (query.Length == 0 ? "" : "&" + query.TrimStart('?')));
+
+    private static async Task<ApiResponse> SaveDraft(ApiClient api, string kind, string sourceId, object? extra = null, string query = "")
     {
         var body = new Dictionary<string, object?> { ["kind"] = kind, ["sourceId"] = sourceId };
         if (extra is not null)
@@ -61,7 +65,7 @@ public class CommunityTests : ApiTest
         Assert.Equal(2, v1["content"].A("attributes").Count);
 
         // A new version from the edited ability.
-        var updated = (await api.Post($"/api/postings/{posting.Id}/versions", new { sourceId = ability.Id, releaseNotes = "Second" })).Expect(OK);
+        var updated = (await api.Post($"/api/postings/{posting.Id}/versions?publish=true", new { sourceId = ability.Id, releaseNotes = "Second" })).Expect(OK);
         Assert.Equal(2, updated["latestVersion"].I("versionNumber"));
         var versions = (await api.Get($"/api/postings/{posting.Id}/versions")).Expect(OK);
         Assert.Equal(new[] { 2, 1 }, versions.Array.Select(v => v.I("versionNumber")));
@@ -264,7 +268,12 @@ public class CommunityTests : ApiTest
         (await Publish(publisher, "Ability", ability.Id, new { collaborators = new[] { publisher.Username } })).Expect(BadRequest);
         (await Publish(publisher, "Ability", ability.Id, new { collaborators = new[] { "no-such-user-" + NewId() } })).Expect(BadRequest);
 
-        var draft = (await Publish(publisher, "Ability", ability.Id, new { collaborators = new[] { helper.Username } })).Expect(Created);
+        // Uploading straight away is refused while collaborators haven't accepted, and saves nothing.
+        var refused = (await Publish(publisher, "Ability", ability.Id, new { collaborators = new[] { helper.Username } })).Expect(Conflict);
+        Assert.Equal("CollaboratorsPending", refused.Code);
+        Assert.Empty((await helper.Get("/api/notifications")).Expect(OK).Array);
+
+        var draft = (await SaveDraft(publisher, "Ability", ability.Id, new { collaborators = new[] { helper.Username } })).Expect(Created);
         Assert.Equal("Draft", draft.S("status"));
         Assert.Equal("Pending", draft.Body.A("collaborators")[0].S("status"));
         (await stranger.Get($"/api/postings/{draft.Id}")).Expect(NotFound);
@@ -275,6 +284,9 @@ public class CommunityTests : ApiTest
         Assert.Equal("CollaborationInvite", invite[0].S("type"));
         Assert.Equal(publisher.Username, invite[0]["actor"].S("username"));
         (await helper.Get($"/api/postings/{draft.Id}/versions/1")).Expect(OK);
+        Assert.Equal(ability.S("name"), (await helper.Get($"/api/postings/{draft.Id}/draft")).Expect(OK)["content"].S("name"));
+        (await helper.Put($"/api/postings/{draft.Id}/draft", new { sourceId = ability.Id, releaseNotes = (string?)null, requiredPackage = (object?)null }))
+            .Expect(NotFound); // only the publisher edits
         Assert.Equal("Pending", (await helper.Get("/api/users/me/collaborations")).Expect(OK)[0].S("status"));
 
         var blocked = (await publisher.Post($"/api/postings/{draft.Id}/publish")).Expect(Conflict);
@@ -403,19 +415,93 @@ public class CommunityTests : ApiTest
         (await api.Patch(path, new { name = "x" })).Expect(BadRequest);
         (await other.Patch(path, new { description = "hijack" })).Expect(NotFound);
 
-        var tags = (await api.Put($"{path}/tags", new { tags = new[] { "Fire Magic", "fire magic", "Ice" } })).Expect(OK);
-        Assert.Equal(new[] { "fire magic", "ice" }, tags.Array.Select(t => t!.GetValue<string>()));
+        var fire = (await api.Post("/api/tags", new { name = "Fire Magic" })).Expect(OK);
+        var ice = (await api.Post("/api/tags", new { name = "Ice" })).Expect(OK);
+        (await api.Post($"{path}/tags/{fire.Id}")).Expect(NoContent);
+        (await api.Post($"{path}/tags/{fire.Id}")).Expect(NoContent); // already there: no-op
+        (await api.Post($"{path}/tags/{ice.Id}")).Expect(NoContent);
+        (await api.Delete($"{path}/tags/{ice.Id}")).Expect(NoContent);
+        (await api.Delete($"{path}/tags/{ice.Id}")).Expect(NoContent); // already gone: no-op
+        (await api.Post($"{path}/tags/{Guid.NewGuid()}")).Expect(NotFound);
+        (await other.Post($"{path}/tags/{ice.Id}")).Expect(NotFound);
+        Assert.Equal(new[] { "fire magic" }, (await api.Get(path)).Expect(OK).Body.A("tags").Select(t => t!.GetValue<string>()));
         var copy = (await Download(other, posting.Id)).Expect(Created);
-        Assert.Equal(2, (await other.Get($"/api/abilities/{copy.Id}")).Expect(OK).Body.A("tags").Count);
+        Assert.Equal(new[] { "fire magic" }, (await other.Get($"/api/abilities/{copy.Id}")).Expect(OK).Body.A("tags").Select(t => t!.GetValue<string>()));
 
         var pkg = (await api.Post("/api/packages", new { name = Unique("NoTags"), description = (string?)null })).Expect(Created);
         var pkgPosting = (await Publish(api, "Package", pkg.Id)).Expect(Created);
-        (await api.Put($"/api/postings/{pkgPosting.Id}/tags", new { tags = new[] { "x" } })).Expect(BadRequest);
+        (await api.Post($"/api/postings/{pkgPosting.Id}/tags/{fire.Id}")).Expect(BadRequest);
 
         // A draft with a collaborator can be discarded entirely.
-        var draft = (await Publish(api, "Ability", (await Ability(api, Unique("Gone"))).Id, new { collaborators = new[] { other.Username } })).Expect(Created);
+        var draft = (await SaveDraft(api, "Ability", (await Ability(api, Unique("Gone"))).Id, new { collaborators = new[] { other.Username } })).Expect(Created);
         (await api.Delete($"/api/postings/{draft.Id}/draft")).Expect(NoContent);
         (await api.Get($"/api/postings/{draft.Id}")).Expect(NotFound);
         Assert.Empty((await other.Get("/api/notifications")).Expect(OK).Array.Where(n => n.S("postingId") == draft.Id));
+    }
+
+    [Fact]
+    public async Task Drafts_are_saved_edited_and_then_published()
+    {
+        var api = await NewUser();
+        var other = await NewUser();
+        var ability = await Ability(api, Unique("Draft"));
+
+        var draft = (await SaveDraft(api, "Ability", ability.Id, new { releaseNotes = "First" })).Expect(Created);
+        var path = $"/api/postings/{draft.Id}";
+        Assert.Equal("Draft", draft.S("status"));
+        Assert.True(draft.Body.IsNull("latestVersion"));
+        Assert.Equal(1, draft["pendingVersion"].I("versionNumber"));
+        Assert.Equal(ability.Id, draft["pendingVersion"].S("sourceId"));
+        Assert.Empty(draft["pendingVersion"].A("formulaErrors"));
+        (await other.Get(path)).Expect(NotFound);
+        (await other.Get($"{path}/draft")).Expect(NotFound);
+        Assert.Empty((await other.Get($"/api/postings?kind=Ability&search={Uri.EscapeDataString(ability.S("name")!)}")).Expect(OK).Body.A("items"));
+
+        // Saving keeps going with formula errors; the draft shows them and publishing is blocked.
+        await api.AddAttribute(ability.Id, "Bad", "Number", formula: "this.[Missing] + 1");
+        var edited = (await api.Put($"{path}/draft", new { sourceId = ability.Id, releaseNotes = "Notes", requiredPackage = (object?)null })).Expect(OK);
+        Assert.Equal("Notes", edited["pendingVersion"].S("releaseNotes"));
+        Assert.Equal("Bad", edited["pendingVersion"].A("formulaErrors")[0].S("attributeName"));
+        (await api.Put($"{path}/draft", new { sourceId = ability.Id })).Expect(BadRequest); // PUT is a full replace
+        Assert.Equal("FormulaErrors", (await api.Post($"{path}/publish")).Expect(BadRequest).Code);
+
+        // PATCH sourceId re-snapshots (the name follows); other fields leave the content alone.
+        var cleanName = Unique("Clean");
+        var clean = await Ability(api, cleanName);
+        var patched = (await api.Patch($"{path}/draft", new { sourceId = clean.Id })).Expect(OK);
+        Assert.Equal(cleanName, patched.S("name"));
+        Assert.Empty(patched["pendingVersion"].A("formulaErrors"));
+        Assert.Equal("Notes", patched["pendingVersion"].S("releaseNotes"));
+        (await api.Patch($"/api/abilities/{clean.Id}", new { description = "changed later" })).Expect(OK);
+        Assert.Equal("Edited", (await api.Patch($"{path}/draft", new { releaseNotes = "Edited" })).Expect(OK)["pendingVersion"].S("releaseNotes"));
+        Assert.Equal("desc", (await api.Get($"{path}/draft")).Expect(OK)["content"].S("description")); // not re-snapshotted
+        (await api.Patch($"{path}/draft", new { name = "x" })).Expect(BadRequest);
+        (await api.Patch($"{path}/draft", new { requiredPackage = new { postingId = draft.Id, requirement = "Warn" } })).Expect(BadRequest); // abilities can't
+        (await other.Patch($"{path}/draft", new { releaseNotes = "hijack" })).Expect(NotFound);
+
+        var live = (await api.Post($"{path}/publish")).Expect(OK);
+        Assert.Equal("Active", live.S("status"));
+        Assert.Equal(cleanName, live.S("name"));
+        Assert.Equal("Edited", live["latestVersion"].S("releaseNotes"));
+        Assert.True(live["latestVersion"].IsNull("sourceId"));
+        Assert.True(live.Body.IsNull("pendingVersion"));
+        (await api.Get($"{path}/draft")).Expect(NotFound);
+        Assert.Equal("NothingToPublish", (await api.Patch($"{path}/draft", new { releaseNotes = "x" })).Expect(Conflict).Code);
+        Assert.Equal("NothingToPublish", (await api.Post($"{path}/publish")).Expect(Conflict).Code);
+
+        // A version draft waits until it's published; only one at a time.
+        var pending = (await api.Post($"{path}/versions", new { sourceId = clean.Id, releaseNotes = "Two" })).Expect(OK);
+        Assert.Equal(1, pending["latestVersion"].I("versionNumber"));
+        Assert.Equal(2, pending["pendingVersion"].I("versionNumber"));
+        Assert.Equal("PendingVersionExists", (await api.Post($"{path}/versions", new { sourceId = clean.Id })).Expect(Conflict).Code);
+        Assert.Equal(1, (await other.Get(path)).Expect(OK)["latestVersion"].I("versionNumber"));
+        (await other.Get($"{path}/versions/2")).Expect(NotFound);
+        Assert.Equal(2, (await api.Post($"{path}/publish")).Expect(OK)["latestVersion"].I("versionNumber"));
+        Assert.Equal("changed later", (await other.Get($"{path}/versions/2")).Expect(OK)["content"].S("description"));
+
+        // A one-step upload that fails its checks saves nothing.
+        var before = (await api.Get("/api/users/me/postings")).Expect(OK).Body.I("totalCount");
+        (await Publish(api, "Ability", ability.Id)).Expect(BadRequest);
+        Assert.Equal(before, (await api.Get("/api/users/me/postings")).Expect(OK).Body.I("totalCount"));
     }
 }

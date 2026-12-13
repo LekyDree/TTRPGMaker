@@ -166,25 +166,31 @@ Code in `src/TTRPGMaker.Api/Community/`. Entities in `Domain/Entities/Postings.c
 
 ### Schema
 - **`Posting`**: the stable listing (one table for all kinds). Fields: `Kind` (Ability/Package/Character), `PublisherId` (SetNull), `Status` (Draft/Active/Deleted), `Name` (copy of the latest version's item name; postings have no name of their own), optional listing `Description` (separate from the item's), cached `LikeCount` / `DownloadCount` (check constraints >= 0), `CreatedAt`, `PublishedAt`, `LastVersionAt`, `DeletedAt`.
-- **`PostingVersion`**: `VersionNumber`, `Name`, `ReleaseNotes`, `Content` (jsonb snapshot, null once the posting is deleted), `RequiredPackagePostingId` + `PackageRequirement` (Warn/Require, characters only), `OriginPostingIds` (uuid[]: where the snapshotted content came from), `PublishedAt` (null = the pending draft; at most one per posting, partial unique index). **Versions can't be deleted.**
+- **`PostingVersion`**: `VersionNumber`, `Name`, `ReleaseNotes`, `Content` (jsonb snapshot, null once the posting is deleted), `RequiredPackagePostingId` + `PackageRequirement` (Warn/Require, characters only), `OriginPostingIds` (uuid[]: where the snapshotted content came from), `SourceId` (soft reference, no FK: the publisher's item the snapshot was taken from), `Checks` (jsonb `DraftChecks`: formula errors and outside references found when the snapshot was taken), `PublishedAt` (null = the pending draft; at most one per posting, partial unique index). **Versions can't be deleted.**
 - Snapshot JSON shapes are records in `PostingSnapshots.cs` (`AbilitySnapshot`, `PackageSnapshot` with abilities + tags + default characters, `CharacterSnapshot` with categories, abilities and current values). Lists are in display order, and categories/entries refer to things by name.
 - **`PostingLike`** (unique `(UserId, PostingId)`, Cascade on user) and **`PostingDownload`** (unique `(UserId, PostingId)`, first download only; `UserId` SetNull on user delete). Both are written with `INSERT ... ON CONFLICT DO NOTHING`, and the cached count changes only if a row was inserted. The rows are the truth, the counters are for sorting.
 - **`PostingCollaborator`**: `(PostingId, UserId)` unique, `Status` Pending/Accepted/Declined.
 - **`PostingCredit`**: `(PostingId, CreditedUserId, Role Publisher|Collaborator, ViaPostingId)`. `CreditedUserId` and `ViaPostingId` have **no FKs**. `ViaPostingId == PostingId` means the posting's own people; otherwise they came from an ancestor. Credits are **materialized at publish time**: own publisher + accepted collaborators + every credit row of every parent posting (parents' rows already include their ancestors). They only grow. A missing user means a deleted account; the API returns only `deletedUserCount` for those (user ids are never reused).
 - **`PostingLineage`**: `(ChildPostingId, ParentPostingId)`, no FKs, written at publish from the version's `OriginPostingIds`.
 - **`OriginPostingId`** (SetNull FK) on `Package`, `AbilityDefinition`, `Character`, `AbilityInstance`. Set on download, and carried along by ability copy and copy-on-add to characters (`CharacterQueries.Snapshot`).
-- **`PostingTag`** (ability postings only, Restrict on tag; `TagsController` delete checks it). Initial tags come from the ability. They're editable on the posting, and are what the downloaded ability gets.
+- **`PostingTag`** (ability postings only, Restrict on tag; `TagsController` delete checks it). Initial tags come from the ability. They're editable on the posting (drafts included; later versions don't change them), and are what the downloaded ability gets.
+- **Drafts.** Every posting and every new version starts as a draft (the pending `PostingVersion`) unless the request has `?publish=true`. A draft holds a snapshot taken when it was saved or last re-snapshotted, and what gets published is exactly that snapshot, not the item's current state. Saving never fails on formulas: the checks are stored on the draft and enforced on publish. Collaborators are invited when they're added to the draft and can see it; editing the draft doesn't reset their acceptance. Draft edits and publishing lock the draft row (`PostingPublishing.LockDraft`, `FOR UPDATE`).
 - **`Notification`**: `UserId`, `Type` (CollaborationInvite/Accepted/Declined/CollaboratorLeft), `PostingId` (Cascade; only drafts are ever hard-deleted), `ActorId` (SetNull), `ReadAt`. Typed columns, and the frontend writes the text.
 - **Published postings are never hard-deleted.** `DELETE` makes a tombstone (status Deleted, content cleared, tags and pending stuff removed) so lineage and credits keep working. Only never-published drafts are really deleted.
 
 ### Endpoints
-- `POST /api/postings` `{ kind, sourceId, description?, releaseNotes?, collaborators?: [usernames], requiredPackage?: { postingId, requirement } }`. No collaborators: Active at once. Collaborators: Draft plus invites.
-  - Formula errors: **400 `FormulaErrors`** (`PublishProblemResponse.FormulaErrors`). Definitions are evaluated with default values via `PublishChecks`. Characters use their stored `FormulaError`.
-  - Formulas referencing abilities not included: **409 `ExternalReferences`** until `?acknowledgeWarnings=true`. Errors that depend on an outside reference count as warnings, not errors.
-- `POST /api/postings/{id}/versions` `{ sourceId, releaseNotes?, collaborators?, requiredPackage? }`. Same checks. Published at once unless it invites *new* collaborators (accepted ones don't re-confirm). 409 `PendingVersionExists`.
-- `POST /api/postings/{id}/publish` publishes the pending draft. 409 `CollaboratorsPending` (with list) until all accepted; declined ones must be removed. 409 `NothingToPublish`.
+- `POST /api/postings` `{ kind, sourceId, description?, releaseNotes?, collaborators?: [usernames], requiredPackage?: { postingId, requirement } }` saves a draft posting (201, status Draft, version 1 pending, collaborators invited). `?publish=true` saves and publishes in one step with the publish checks; if any fails, nothing is saved (the transaction rolls back).
+- `POST /api/postings/{id}/versions` `{ sourceId, releaseNotes?, collaborators?, requiredPackage? }` saves a version draft (invites listed collaborators who haven't accepted; accepted ones don't re-confirm). `?publish=true` as above. 409 `PendingVersionExists` while a draft exists.
+- `GET /api/postings/{id}/draft` (publisher and collaborators): the draft with `content`, `sourceId`, `formulaErrors`, `externalReferences`. The pending version in `GET /api/postings/{id}` carries the same draft-only fields (null on published versions).
+- `PUT /api/postings/{id}/draft` `{ sourceId, releaseNotes, requiredPackage }` (all required, null allowed) re-snapshots and re-checks. `PATCH /api/postings/{id}/draft` changes only the fields sent; only `sourceId` re-snapshots. A never-published posting's `Name` follows its draft. 409 `NothingToPublish` with no draft. Publisher only.
+- `POST /api/postings/{id}/publish` publishes the draft. Checks, in order:
+  - **400 `FormulaErrors`** (`PublishProblemResponse.FormulaErrors`). Definitions are evaluated with default values via `PublishChecks`. Characters use their stored `FormulaError`.
+  - 409 `RequiredPackageUnavailable` if the required package posting was deleted.
+  - 409 `CollaboratorsPending` (with list) until all accepted; declined ones must be removed.
+  - **409 `ExternalReferences`** (formulas referencing abilities not included) until `?acknowledgeWarnings=true`. Errors that depend on an outside reference count as warnings, not errors.
+  - 409 `NothingToPublish` with no draft.
 - `DELETE /api/postings/{id}/draft` discards the draft (a never-published posting is deleted, otherwise only the pending version and uncredited collaborators go).
-- `PATCH /api/postings/{id}` `{ description }`. `PUT /api/postings/{id}/tags` `{ tags }` (ability postings only). `DELETE /api/postings/{id}` (tombstone).
+- `PATCH /api/postings/{id}` `{ description }`. `POST` / `DELETE /api/postings/{id}/tags/{tagId}` add or remove one tag (ability postings only; 204, idempotent; create the tag with `POST /api/tags` first). `DELETE /api/postings/{id}` (tombstone).
 - Reads are **`[AllowAnonymous]`**: `GET /api/postings?kind=` (required; `search`, `tags` (AND), `sort=Likes|Downloads|Published|Alphabetical|Trending` default Likes, `direction=Asc|Desc` default Desc (Asc for Alphabetical, ignored by Trending), `page`, `pageSize` ≤ 100; returns `{ items, page, pageSize, totalCount }`). Trending = likes + downloads in the last 7 days (`PostingQueries.TrendingWindow`).
   - `GET /api/postings/{id}` (drafts only for publisher/collaborators; `pendingVersion` and non-accepted collaborators only for them).
   - `GET .../versions`, `GET .../versions/{n}` (with `content`), `GET .../credits` (`{ users: [{ userId, username, credits: [{ role, postingId, postingName, postingStatus }] }], deletedUserCount }`: own publisher, then own collaborators, then upstream by username), `GET .../lineage` (direct parents and children), `GET .../collaborators`.
@@ -215,7 +221,7 @@ dotnet ef migrations add <Name> --project src/TTRPGMaker.Data --startup-project 
 dotnet ef database update --project src/TTRPGMaker.Data --startup-project src/TTRPGMaker.Api
 ```
 
-When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `Community`.
+When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `PostingDrafts`.
 
 ## Testing notes
 

@@ -92,6 +92,57 @@ public sealed class PatchBody
         return false;
     }
 
+    public bool TryGetGuid(string name, out Guid value, out string? error)
+    {
+        value = default;
+        error = null;
+        var element = _fields[name];
+
+        if (element.ValueKind == JsonValueKind.String && element.TryGetGuid(out value))
+        {
+            return true;
+        }
+
+        error = $"'{name}' must be an id.";
+        return false;
+    }
+
+    /// <summary>
+    /// Reads a nested object (or null, if allowed) into a request record, so
+    /// its own [JsonRequired] fields are enforced. Options should match the
+    /// API's (string enums).
+    /// </summary>
+    public bool TryGetObject<T>(string name, bool allowNull, JsonSerializerOptions options, out T? value, out string? error) where T : class
+    {
+        value = null;
+        error = null;
+        var element = _fields[name];
+
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            if (allowNull) return true;
+            error = $"'{name}' can't be null.";
+            return false;
+        }
+
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            error = $"'{name}' must be an object.";
+            return false;
+        }
+
+        try
+        {
+            value = element.Deserialize<T>(options);
+            return value is not null;
+        }
+        catch (JsonException)
+        {
+            error = $"'{name}' is invalid or is missing a required field.";
+            return false;
+        }
+    }
+
     /// <summary>Accepts the enum member's name (any casing) as a JSON string - never a number, matching how the rest of the API serializes enums.</summary>
     public bool TryGetEnum<TEnum>(string name, out TEnum value, out string? error) where TEnum : struct, Enum
     {

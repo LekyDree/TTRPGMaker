@@ -816,6 +816,9 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("uuid")
                         .HasDefaultValueSql("gen_random_uuid()");
 
+                    b.Property<string>("Checks")
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("Content")
                         .HasColumnType("jsonb");
 
@@ -848,6 +851,9 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("character varying(2000)");
 
                     b.Property<Guid?>("RequiredPackagePostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SourceId")
                         .HasColumnType("uuid");
 
                     b.Property<int>("VersionNumber")

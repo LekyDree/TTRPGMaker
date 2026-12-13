@@ -11,8 +11,8 @@ using TTRPGMaker.Domain;
 namespace TTRPGMaker.Api.Community;
 
 /// <summary>
-/// Community postings: publishing, versions, browsing, listing details,
-/// credits and lineage. Reading is open to everyone (signed in or not);
+/// Community postings: drafts, publishing, versions, browsing, listing
+/// details, tags, credits and lineage. Reading is open to everyone (signed in or not);
 /// changing a posting is for its publisher.
 /// </summary>
 [ApiController]
@@ -195,18 +195,21 @@ public class PostingsController : ControllerBase
             r.PublisherId is { } pid ? new UserRef(pid, r.PublisherName) : null)).ToList();
     }
 
-    // ----- Publish -----
+    // ----- Drafts and publishing -----
 
     /// <summary>
-    /// Publishes one of your abilities, packages or characters. With no
-    /// collaborators it goes live at once (201, status Active). With
-    /// collaborators it's a draft (status Draft) until every one accepts and
-    /// you POST .../publish. Formula errors are a 400 FormulaErrors; formulas
-    /// that reference abilities not included are a 409 ExternalReferences until
-    /// '?acknowledgeWarnings=true'. requiredPackage is for characters only.
+    /// Saves a draft posting of one of your abilities, packages or characters
+    /// (201, status Draft, version 1 pending). Collaborators are invited at
+    /// once and can see the draft. Saving never fails on formulas: the pending
+    /// version lists formulaErrors and externalReferences instead.
+    /// With ?publish=true it is saved and published in one step, with the same
+    /// checks as POST .../publish (400 FormulaErrors, 409 CollaboratorsPending,
+    /// 409 ExternalReferences until '?acknowledgeWarnings=true'); if any fails,
+    /// nothing is saved. requiredPackage is for characters only.
     /// </summary>
     [HttpPost]
-    public async Task<ActionResult<PostingResponse>> Create(CreatePostingRequest request, [FromQuery] bool acknowledgeWarnings = false)
+    public async Task<ActionResult<PostingResponse>> Create(
+        CreatePostingRequest request, [FromQuery] bool publish = false, [FromQuery] bool acknowledgeWarnings = false)
     {
         var userId = User.RequireUserId();
 
@@ -230,12 +233,6 @@ public class PostingsController : ControllerBase
             return BadRequest($"That {request.Kind.ToString().ToLowerInvariant()} doesn't exist.");
         }
 
-        var problem = PostingPublishing.CheckFormulas(snapshot, acknowledgeWarnings);
-        if (problem is not null)
-        {
-            return problem;
-        }
-
         var posting = new Posting
         {
             Kind = request.Kind,
@@ -245,7 +242,10 @@ public class PostingsController : ControllerBase
             Description = Blank(request.Description),
             Tags = snapshot.TagIds.Select(t => new PostingTag { TagId = t }).ToList(),
         };
-        var version = NewVersion(posting, 1, snapshot, request.ReleaseNotes, request.RequiredPackage);
+        var version = new PostingVersion { Posting = posting, VersionNumber = 1, Name = snapshot.Name };
+        ApplySnapshot(version, request.SourceId, snapshot);
+        version.ReleaseNotes = Blank(request.ReleaseNotes);
+        SetRequiredPackage(version, request.RequiredPackage);
 
         await using var transaction = await _db.Database.BeginTransactionAsync();
         try
@@ -254,14 +254,20 @@ public class PostingsController : ControllerBase
             _db.PostingVersions.Add(version);
             await _db.SaveChangesAsync();
 
-            if (collaborators.Count == 0)
+            await PostingPublishing.Invite(_db, posting.Id, userId, collaborators);
+            await _db.SaveChangesAsync();
+
+            if (publish)
             {
+                // Checked after saving so the collaborator list is real; returning
+                // without committing rolls the whole draft back.
+                var problem = await PostingPublishing.CheckUpload(_db, posting.Id, version, acknowledgeWarnings);
+                if (problem is not null)
+                {
+                    return problem;
+                }
+
                 await PostingPublishing.Publish(_db, posting, version);
-            }
-            else
-            {
-                await PostingPublishing.Invite(_db, posting.Id, userId, collaborators);
-                await _db.SaveChangesAsync();
             }
 
             await transaction.CommitAsync();
@@ -269,25 +275,26 @@ public class PostingsController : ControllerBase
         catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
         {
             // A tag, collaborator or required package went away mid-request.
-            return Conflict(new ConflictResponse("Changed", "Something changed while publishing. Please try again."));
+            return Conflict(new ConflictResponse("Changed", "Something changed while saving. Please try again."));
         }
 
         return CreatedAtAction(nameof(Get), new { id = posting.Id }, await PostingQueries.Load(_db, posting.Id, userId));
     }
 
     /// <summary>
-    /// Adds a version, snapshotted from an item of the posting's kind (any of
-    /// yours, not only the original). It's published at once unless it invites
-    /// new collaborators, in which case it's the pending version until they
-    /// accept (existing collaborators don't confirm again). Only one pending
-    /// version at a time (409 PendingVersionExists). Same formula checks as publishing.
+    /// Saves a draft of a new version, snapshotted from an item of the
+    /// posting's kind (any of yours, not only the original). Collaborators
+    /// listed who haven't accepted yet are invited; accepted ones don't confirm
+    /// again. Only one draft at a time (409 PendingVersionExists). With
+    /// ?publish=true it's published at once, with the same checks and
+    /// all-or-nothing behavior as creating a posting.
     /// </summary>
     [HttpPost("{id:guid}/versions")]
     public async Task<ActionResult<PostingResponse>> CreateVersion(
-        Guid id, CreateVersionRequest request, [FromQuery] bool acknowledgeWarnings = false)
+        Guid id, CreateVersionRequest request, [FromQuery] bool publish = false, [FromQuery] bool acknowledgeWarnings = false)
     {
         var userId = User.RequireUserId();
-        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        var posting = await OwnPosting(id, userId);
         if (posting is null)
         {
             return NotFound();
@@ -296,7 +303,7 @@ public class PostingsController : ControllerBase
         if (await _db.PostingVersions.AnyAsync(v => v.PostingId == id && v.PublishedAt == null))
         {
             return Conflict(new ConflictResponse("PendingVersionExists",
-                "This posting already has a version waiting to be published. Publish or discard it first."));
+                "This posting already has a draft. Edit, publish or discard it first."));
         }
 
         var error = FieldValidation.CheckText<PostingVersion>(_db, nameof(PostingVersion.ReleaseNotes), request.ReleaseNotes, "Release notes")
@@ -318,19 +325,15 @@ public class PostingsController : ControllerBase
             return BadRequest($"That {posting.Kind.ToString().ToLowerInvariant()} doesn't exist.");
         }
 
-        var problem = PostingPublishing.CheckFormulas(snapshot, acknowledgeWarnings);
-        if (problem is not null)
+        var version = new PostingVersion
         {
-            return problem;
-        }
-
-        var acceptedIds = await _db.PostingCollaborators
-            .Where(c => c.PostingId == id && c.Status == CollaboratorStatus.Accepted)
-            .Select(c => c.UserId)
-            .ToListAsync();
-        var newCollaborators = collaborators.Where(u => !acceptedIds.Contains(u.Id)).ToList();
-
-        var version = NewVersion(posting, await PostingPublishing.NextVersionNumber(_db, id), snapshot, request.ReleaseNotes, request.RequiredPackage);
+            Posting = posting,
+            VersionNumber = await PostingPublishing.NextVersionNumber(_db, id),
+            Name = snapshot.Name,
+        };
+        ApplySnapshot(version, request.SourceId, snapshot);
+        version.ReleaseNotes = Blank(request.ReleaseNotes);
+        SetRequiredPackage(version, request.RequiredPackage);
 
         await using var transaction = await _db.Database.BeginTransactionAsync();
         try
@@ -338,64 +341,236 @@ public class PostingsController : ControllerBase
             _db.PostingVersions.Add(version);
             await _db.SaveChangesAsync();
 
-            if (newCollaborators.Count == 0)
+            await PostingPublishing.Invite(_db, id, userId, collaborators);
+            await _db.SaveChangesAsync();
+
+            if (publish)
             {
+                var problem = await PostingPublishing.CheckUpload(_db, id, version, acknowledgeWarnings);
+                if (problem is not null)
+                {
+                    return problem;
+                }
+
                 await PostingPublishing.Publish(_db, posting, version);
-            }
-            else
-            {
-                await PostingPublishing.Invite(_db, id, userId, newCollaborators);
-                await _db.SaveChangesAsync();
             }
 
             await transaction.CommitAsync();
         }
         catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
-            return Conflict(new ConflictResponse("PendingVersionExists", "Another version was added at the same time. Please try again."));
+            return Conflict(new ConflictResponse("PendingVersionExists", "Another draft was saved at the same time. Please try again."));
         }
         catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
         {
-            return Conflict(new ConflictResponse("Changed", "Something changed while publishing. Please try again."));
+            return Conflict(new ConflictResponse("Changed", "Something changed while saving. Please try again."));
         }
 
         return await PostingQueries.Load(_db, id, userId) is { } response ? response : NotFound();
     }
 
-    /// <summary>
-    /// Publishes the pending draft (a never-published posting, or a pending
-    /// version). 409 CollaboratorsPending (with the collaborators) while any
-    /// collaborator hasn't accepted; declined ones must be removed first.
-    /// </summary>
-    [HttpPost("{id:guid}/publish")]
-    public async Task<ActionResult<PostingResponse>> Publish(Guid id)
+    /// <summary>The pending draft with its content and check results. For the publisher and collaborators.</summary>
+    [HttpGet("{id:guid}/draft")]
+    public async Task<ActionResult<VersionResponse>> GetDraft(Guid id)
     {
         var userId = User.RequireUserId();
-        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        if (!await PostingQueries.IsInsider(_db, id, userId))
+        {
+            return NotFound();
+        }
+
+        var draft = await _db.PostingVersions.AsNoTracking().WithPackage()
+            .FirstOrDefaultAsync(v => v.PostingId == id && v.PublishedAt == null);
+        return draft is null ? NotFound() : PostingQueries.ToResponse(draft);
+    }
+
+    /// <summary>
+    /// Replaces the draft: a fresh snapshot of sourceId (any of your items of
+    /// the posting's kind), its release notes and its required package. The
+    /// checks are run again. 409 NothingToPublish if there's no draft.
+    /// </summary>
+    [HttpPut("{id:guid}/draft")]
+    public async Task<ActionResult<PostingResponse>> UpdateDraft(Guid id, UpdateDraftRequest request)
+    {
+        var userId = User.RequireUserId();
+        var posting = await OwnPosting(id, userId);
         if (posting is null)
         {
             return NotFound();
         }
 
-        var version = await _db.PostingVersions.FirstOrDefaultAsync(v => v.PostingId == id && v.PublishedAt == null);
+        var error = FieldValidation.CheckText<PostingVersion>(_db, nameof(PostingVersion.ReleaseNotes), request.ReleaseNotes, "Release notes")
+            ?? await PostingPublishing.CheckRequiredPackage(_db, posting.Kind, request.RequiredPackage);
+        if (error is not null)
+        {
+            return BadRequest(error);
+        }
+
+        var snapshot = await PostingSnapshots.Take(_db, userId, posting.Kind, request.SourceId);
+        if (snapshot is null)
+        {
+            return BadRequest($"That {posting.Kind.ToString().ToLowerInvariant()} doesn't exist.");
+        }
+
+        return await EditDraft(posting, userId, draft =>
+        {
+            ApplySnapshot(draft, request.SourceId, snapshot);
+            draft.ReleaseNotes = Blank(request.ReleaseNotes);
+            SetRequiredPackage(draft, request.RequiredPackage);
+        });
+    }
+
+    private static readonly string[] DraftPatchableFields = { "sourceId", "releaseNotes", "requiredPackage" };
+
+    /// <summary>
+    /// Changes only the fields sent: { "sourceId", "releaseNotes", "requiredPackage" }.
+    /// Sending sourceId takes a fresh snapshot (and re-runs the checks);
+    /// otherwise the content is left as it was. Null clears releaseNotes or
+    /// requiredPackage. 409 NothingToPublish if there's no draft.
+    /// </summary>
+    [HttpPatch("{id:guid}/draft")]
+    public async Task<ActionResult<PostingResponse>> PatchDraft(Guid id, JsonElement body)
+    {
+        var patch = PatchBody.TryParse(body, DraftPatchableFields, out var parseError);
+        if (patch is null)
+        {
+            return BadRequest(parseError);
+        }
+
+        var userId = User.RequireUserId();
+        var posting = await OwnPosting(id, userId);
+        if (posting is null)
+        {
+            return NotFound();
+        }
+
+        string? error;
+        TakenSnapshot? snapshot = null;
+        var sourceId = Guid.Empty;
+        if (patch.Has("sourceId"))
+        {
+            if (!patch.TryGetGuid("sourceId", out sourceId, out error))
+            {
+                return BadRequest(error);
+            }
+
+            snapshot = await PostingSnapshots.Take(_db, userId, posting.Kind, sourceId);
+            if (snapshot is null)
+            {
+                return BadRequest($"That {posting.Kind.ToString().ToLowerInvariant()} doesn't exist.");
+            }
+        }
+
+        string? releaseNotes = null;
+        if (patch.Has("releaseNotes"))
+        {
+            if (!patch.TryGetString("releaseNotes", allowNull: true, out releaseNotes, out error))
+            {
+                return BadRequest(error);
+            }
+
+            error = FieldValidation.CheckText<PostingVersion>(_db, nameof(PostingVersion.ReleaseNotes), releaseNotes, "Release notes");
+            if (error is not null)
+            {
+                return BadRequest(error);
+            }
+        }
+
+        RequiredPackageRequest? required = null;
+        if (patch.Has("requiredPackage"))
+        {
+            if (!patch.TryGetObject("requiredPackage", allowNull: true, PostingSnapshots.Json, out required, out error))
+            {
+                return BadRequest(error);
+            }
+
+            error = await PostingPublishing.CheckRequiredPackage(_db, posting.Kind, required);
+            if (error is not null)
+            {
+                return BadRequest(error);
+            }
+        }
+
+        return await EditDraft(posting, userId, draft =>
+        {
+            if (snapshot is not null)
+            {
+                ApplySnapshot(draft, sourceId, snapshot);
+            }
+
+            if (patch.Has("releaseNotes"))
+            {
+                draft.ReleaseNotes = Blank(releaseNotes);
+            }
+
+            if (patch.Has("requiredPackage"))
+            {
+                SetRequiredPackage(draft, required);
+            }
+        });
+    }
+
+    /// <summary>Locks the draft, applies the change, saves. A never-published posting's name follows its draft.</summary>
+    private async Task<ActionResult<PostingResponse>> EditDraft(Posting posting, Guid userId, Action<PostingVersion> change)
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        var draft = await PostingPublishing.LockDraft(_db, posting.Id);
+        if (draft is null)
+        {
+            return Conflict(new ConflictResponse("NothingToPublish", "This posting has no draft. Save one with POST .../versions."));
+        }
+
+        change(draft);
+        if (posting.Status == PostingStatus.Draft)
+        {
+            posting.Name = draft.Name;
+        }
+
+        try
+        {
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+        {
+            return Conflict(new ConflictResponse("Changed", "Something changed while saving. Please try again."));
+        }
+
+        return await PostingQueries.Load(_db, posting.Id, userId) is { } response ? response : NotFound();
+    }
+
+    /// <summary>
+    /// Publishes the draft exactly as it was saved (a never-published posting
+    /// goes live; a version draft becomes the latest version). 400
+    /// FormulaErrors if its formulas have errors; 409
+    /// RequiredPackageUnavailable if its required package posting was
+    /// deleted; 409 CollaboratorsPending (with the collaborators) while anyone
+    /// hasn't accepted (remove anyone who declined); 409 ExternalReferences
+    /// until '?acknowledgeWarnings=true'; 409 NothingToPublish with no draft.
+    /// </summary>
+    [HttpPost("{id:guid}/publish")]
+    public async Task<ActionResult<PostingResponse>> Publish(Guid id, [FromQuery] bool acknowledgeWarnings = false)
+    {
+        var userId = User.RequireUserId();
+        var posting = await OwnPosting(id, userId);
+        if (posting is null)
+        {
+            return NotFound();
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        var version = await PostingPublishing.LockDraft(_db, id);
         if (version is null)
         {
             return Conflict(new ConflictResponse("NothingToPublish", "This posting has no draft waiting to be published."));
         }
 
-        var waiting = await _db.PostingCollaborators
-            .Include(c => c.User)
-            .Where(c => c.PostingId == id && c.Status != CollaboratorStatus.Accepted)
-            .OrderBy(c => c.InvitedAt)
-            .ToListAsync();
-        if (waiting.Count > 0)
+        var problem = await PostingPublishing.CheckUpload(_db, id, version, acknowledgeWarnings);
+        if (problem is not null)
         {
-            return Conflict(new PublishProblemResponse("CollaboratorsPending",
-                "Every collaborator has to accept before this can be published. Remove anyone who declined.",
-                Collaborators: waiting.Select(PostingQueries.ToResponse).ToList()));
+            return problem;
         }
 
-        await using var transaction = await _db.Database.BeginTransactionAsync();
         try
         {
             await PostingPublishing.Publish(_db, posting, version);
@@ -495,17 +670,18 @@ public class PostingsController : ControllerBase
     }
 
     /// <summary>
-    /// Replaces an ability posting's tags: { "tags": ["fire", "magic"] }. They
-    /// become the ability's tags when someone downloads it.
+    /// Adds one tag to an ability posting (create it first with POST /api/tags).
+    /// Works on drafts too. The posting's tags become the ability's tags when
+    /// someone downloads it. Adding a tag it already has does nothing.
     /// </summary>
-    [HttpPut("{id:guid}/tags")]
-    public async Task<ActionResult<List<string>>> SetTags(Guid id, SetPostingTagsRequest request)
+    [HttpPost("{id:guid}/tags/{tagId:guid}")]
+    public async Task<IActionResult> AddTag(Guid id, Guid tagId)
     {
         var userId = User.RequireUserId();
-        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        var posting = await OwnPosting(id, userId);
         if (posting is null)
         {
-            return NotFound();
+            return NotFound("Posting not found.");
         }
 
         if (posting.Kind != PostingKind.Ability)
@@ -513,26 +689,49 @@ public class PostingsController : ControllerBase
             return BadRequest("Only ability postings have tags.");
         }
 
-        var (tags, error) = await TagStore.GetOrCreate(_db, request.Tags);
-        if (error is not null)
+        if (!await _db.Tags.AnyAsync(t => t.Id == tagId))
         {
-            return BadRequest(error);
+            return NotFound("Tag not found.");
         }
 
-        await using var transaction = await _db.Database.BeginTransactionAsync();
-        await _db.PostingTags.Where(t => t.PostingId == id).ExecuteDeleteAsync();
-        _db.PostingTags.AddRange(tags.Select(t => new PostingTag { PostingId = id, TagId = t.Id }));
-        try
+        if (!await _db.PostingTags.AnyAsync(t => t.PostingId == id && t.TagId == tagId))
         {
-            await _db.SaveChangesAsync();
-            await transaction.CommitAsync();
-        }
-        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation() || ex.IsUniqueViolation())
-        {
-            return Conflict(new ConflictResponse("Changed", "Something changed while saving the tags. Please try again."));
+            _db.PostingTags.Add(new PostingTag { PostingId = id, TagId = tagId });
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+            {
+                // An identical request added it first - the goal is met.
+            }
+            catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+            {
+                return NotFound("The posting or tag no longer exists.");
+            }
         }
 
-        return tags.Select(t => t.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        return NoContent();
+    }
+
+    /// <summary>Removes one tag from an ability posting. Removing a tag it doesn't have does nothing.</summary>
+    [HttpDelete("{id:guid}/tags/{tagId:guid}")]
+    public async Task<IActionResult> RemoveTag(Guid id, Guid tagId)
+    {
+        var userId = User.RequireUserId();
+        var posting = await OwnPosting(id, userId);
+        if (posting is null)
+        {
+            return NotFound("Posting not found.");
+        }
+
+        if (posting.Kind != PostingKind.Ability)
+        {
+            return BadRequest("Only ability postings have tags.");
+        }
+
+        await _db.PostingTags.Where(t => t.PostingId == id && t.TagId == tagId).ExecuteDeleteAsync();
+        return NoContent();
     }
 
     /// <summary>
@@ -559,7 +758,9 @@ public class PostingsController : ControllerBase
 
         await using var transaction = await _db.Database.BeginTransactionAsync();
         await _db.PostingVersions.Where(v => v.PostingId == id && v.PublishedAt == null).ExecuteDeleteAsync();
-        await _db.PostingVersions.Where(v => v.PostingId == id).ExecuteUpdateAsync(s => s.SetProperty(v => v.Content, (string?)null));
+        await _db.PostingVersions.Where(v => v.PostingId == id).ExecuteUpdateAsync(s => s
+            .SetProperty(v => v.Content, (string?)null)
+            .SetProperty(v => v.Checks, (string?)null));
         await _db.PostingTags.Where(t => t.PostingId == id).ExecuteDeleteAsync();
         await _db.PostingCollaborators
             .Where(c => c.PostingId == id && c.Status != CollaboratorStatus.Accepted)
@@ -571,17 +772,24 @@ public class PostingsController : ControllerBase
         return NoContent();
     }
 
-    private static PostingVersion NewVersion(Posting posting, int number, TakenSnapshot snapshot, string? releaseNotes, RequiredPackageRequest? required) => new()
+    /// <summary>A posting of yours that isn't deleted, or null.</summary>
+    private Task<Posting?> OwnPosting(Guid id, Guid userId) =>
+        _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+
+    private static void ApplySnapshot(PostingVersion version, Guid sourceId, TakenSnapshot snapshot)
     {
-        Posting = posting,
-        VersionNumber = number,
-        Name = snapshot.Name,
-        ReleaseNotes = Blank(releaseNotes),
-        Content = snapshot.Content,
-        OriginPostingIds = snapshot.Origins,
-        RequiredPackagePostingId = required?.PostingId,
-        PackageRequirement = required?.Requirement,
-    };
+        version.Name = snapshot.Name;
+        version.Content = snapshot.Content;
+        version.OriginPostingIds = snapshot.Origins;
+        version.SourceId = sourceId;
+        version.Checks = PostingSnapshots.Serialize(PostingPublishing.RunChecks(snapshot));
+    }
+
+    private static void SetRequiredPackage(PostingVersion version, RequiredPackageRequest? required)
+    {
+        version.RequiredPackagePostingId = required?.PostingId;
+        version.PackageRequirement = required?.Requirement;
+    }
 
     private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
 }

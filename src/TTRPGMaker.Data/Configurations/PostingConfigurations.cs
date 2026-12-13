@@ -50,6 +50,7 @@ public class PostingVersionConfiguration : IEntityTypeConfiguration<PostingVersi
         builder.Property(v => v.Name).IsRequired().HasMaxLength(100);
         builder.Property(v => v.ReleaseNotes).HasMaxLength(2000);
         builder.Property(v => v.Content).HasColumnType("jsonb");
+        builder.Property(v => v.Checks).HasColumnType("jsonb");
         builder.Property(v => v.PackageRequirement).HasConversion<string>().HasMaxLength(20);
         builder.Property(v => v.CreatedAt).HasDefaultValueSql("now()");
 

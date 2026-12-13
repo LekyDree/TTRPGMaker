@@ -1,11 +1,15 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
 namespace TTRPGMaker.Api.Community;
 
-/// <summary>The publishing steps shared by creating a posting, adding a version, and publishing a draft.</summary>
+/// <summary>The formula checks stored on a version when its snapshot is taken.</summary>
+public record DraftChecks(List<FormulaProblem> FormulaErrors, List<ExternalReference> ExternalReferences);
+
+/// <summary>The publishing steps shared by saving drafts, editing them and publishing them.</summary>
 public static class PostingPublishing
 {
     public const int MaxCollaborators = 50;
@@ -63,40 +67,82 @@ public static class PostingPublishing
         return exists ? null : "That package posting doesn't exist.";
     }
 
-    /// <summary>
-    /// The formula checks: a 400 FormulaErrors if any formula has an error,
-    /// a 409 ExternalReferences if formulas reference abilities that aren't
-    /// included (until ?acknowledgeWarnings=true), otherwise null.
-    /// </summary>
-    public static ObjectResult? CheckFormulas(TakenSnapshot snapshot, bool acknowledgeWarnings)
+    /// <summary>Runs the formula checks on a fresh snapshot. Stored on the version as <see cref="PostingVersion.Checks"/>.</summary>
+    public static DraftChecks RunChecks(TakenSnapshot snapshot)
     {
-        List<FormulaProblem> errors;
-        List<ExternalReference> external;
-
         if (snapshot.Definitions is not null)
         {
-            (errors, external) = PublishChecks.CheckDefinitions(snapshot.Definitions);
-        }
-        else
-        {
-            errors = snapshot.CharacterErrors ?? new List<FormulaProblem>();
-            external = new List<ExternalReference>();
+            var (errors, external) = PublishChecks.CheckDefinitions(snapshot.Definitions);
+            return new DraftChecks(errors, external);
         }
 
-        if (errors.Count > 0)
+        return new DraftChecks(snapshot.CharacterErrors ?? new List<FormulaProblem>(), new List<ExternalReference>());
+    }
+
+    public static DraftChecks ReadChecks(string? json) =>
+        json is null ? new DraftChecks(new List<FormulaProblem>(), new List<ExternalReference>())
+            : PostingSnapshots.Deserialize<DraftChecks>(json);
+
+    /// <summary>
+    /// Everything that must hold before a draft goes live, in this order:
+    /// 400 FormulaErrors if any formula has an error; 409
+    /// RequiredPackageUnavailable if its required package posting was deleted;
+    /// 409 CollaboratorsPending while any collaborator hasn't accepted; 409
+    /// ExternalReferences if formulas reference abilities that aren't included
+    /// (until ?acknowledgeWarnings=true). Null when it can be published.
+    /// </summary>
+    public static async Task<ObjectResult?> CheckUpload(
+        TTRPGMakerDbContext db, Guid postingId, PostingVersion version, bool acknowledgeWarnings)
+    {
+        var checks = ReadChecks(version.Checks);
+
+        if (checks.FormulaErrors.Count > 0)
         {
             return new BadRequestObjectResult(new PublishProblemResponse("FormulaErrors",
-                "Some formulas have errors. Fix them before publishing.", FormulaErrors: errors));
+                "Some formulas have errors. Fix them and update the draft before publishing.", FormulaErrors: checks.FormulaErrors));
         }
 
-        if (external.Count > 0 && !acknowledgeWarnings)
+        if (version.PackageRequirement is not null)
+        {
+            var available = version.RequiredPackagePostingId is { } packageId
+                && await db.Postings.AnyAsync(p => p.Id == packageId && p.Status == PostingStatus.Active);
+            if (!available)
+            {
+                return new ConflictObjectResult(new ConflictResponse("RequiredPackageUnavailable",
+                    "The package posting this character points at has been deleted. Change or remove it on the draft."));
+            }
+        }
+
+        var waiting = await db.PostingCollaborators
+            .Include(c => c.User)
+            .Where(c => c.PostingId == postingId && c.Status != CollaboratorStatus.Accepted)
+            .OrderBy(c => c.InvitedAt)
+            .ToListAsync();
+        if (waiting.Count > 0)
+        {
+            return new ConflictObjectResult(new PublishProblemResponse("CollaboratorsPending",
+                "Every collaborator has to accept before this can be published. Remove anyone who declined.",
+                Collaborators: waiting.Select(PostingQueries.ToResponse).ToList()));
+        }
+
+        if (checks.ExternalReferences.Count > 0 && !acknowledgeWarnings)
         {
             return new ConflictObjectResult(new PublishProblemResponse("ExternalReferences",
                 "Some formulas reference abilities that aren't included, so they won't work unless the downloader has them. " +
-                "Resend with '?acknowledgeWarnings=true' to publish anyway.", ExternalReferences: external));
+                "Resend with '?acknowledgeWarnings=true' to publish anyway.", ExternalReferences: checks.ExternalReferences));
         }
 
         return null;
+    }
+
+    /// <summary>The posting's pending version, locked (FOR UPDATE) for the current transaction so edits and publishing don't interleave.</summary>
+    public static async Task<PostingVersion?> LockDraft(TTRPGMakerDbContext db, Guid postingId)
+    {
+        // ToList rather than FirstOrDefault, so EF runs the SQL as written instead of wrapping it.
+        var rows = await db.PostingVersions
+            .FromSqlInterpolated($"SELECT * FROM \"PostingVersions\" WHERE \"PostingId\" = {postingId} AND \"PublishedAt\" IS NULL FOR UPDATE")
+            .ToListAsync();
+        return rows.FirstOrDefault();
     }
 
     /// <summary>Invites users (again, if they declined) and notifies them. Accepted collaborators are left alone.</summary>

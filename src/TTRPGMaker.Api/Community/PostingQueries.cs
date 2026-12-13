@@ -32,12 +32,24 @@ public static class PostingQueries
     public static IQueryable<PostingVersion> WithPackage(this IQueryable<PostingVersion> versions) =>
         versions.Include(v => v.RequiredPackagePosting);
 
-    public static VersionSummary ToSummary(PostingVersion v) => new(
-        v.Id, v.VersionNumber, v.Name, v.ReleaseNotes, v.CreatedAt, v.PublishedAt, RequiredPackage(v));
+    public static VersionSummary ToSummary(PostingVersion v)
+    {
+        var checks = DraftChecksOf(v);
+        return new(v.Id, v.VersionNumber, v.Name, v.ReleaseNotes, v.CreatedAt, v.PublishedAt, RequiredPackage(v),
+            v.PublishedAt is null ? v.SourceId : null, checks?.FormulaErrors, checks?.ExternalReferences);
+    }
 
-    public static VersionResponse ToResponse(PostingVersion v) => new(
-        v.Id, v.VersionNumber, v.Name, v.ReleaseNotes, v.CreatedAt, v.PublishedAt, RequiredPackage(v),
-        v.Content is null ? null : JsonDocument.Parse(v.Content).RootElement.Clone());
+    public static VersionResponse ToResponse(PostingVersion v)
+    {
+        var checks = DraftChecksOf(v);
+        return new(v.Id, v.VersionNumber, v.Name, v.ReleaseNotes, v.CreatedAt, v.PublishedAt, RequiredPackage(v),
+            v.PublishedAt is null ? v.SourceId : null, checks?.FormulaErrors, checks?.ExternalReferences,
+            v.Content is null ? null : JsonDocument.Parse(v.Content).RootElement.Clone());
+    }
+
+    /// <summary>The stored check results, for the pending draft only.</summary>
+    private static DraftChecks? DraftChecksOf(PostingVersion v) =>
+        v.PublishedAt is null ? PostingPublishing.ReadChecks(v.Checks) : null;
 
     private static RequiredPackageResponse? RequiredPackage(PostingVersion v) =>
         v.RequiredPackagePosting is { } p && v.PackageRequirement is { } requirement
