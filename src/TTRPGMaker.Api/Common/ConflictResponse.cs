@@ -5,13 +5,17 @@ namespace TTRPGMaker.Api.Common;
 /// ("NameConflict", "UsedInDefaultCharacters", "AbilityInUse", "UsedInFormulas"),
 /// Message is human-readable. Usages lists default-character usages for
 /// UsedInDefaultCharacters; FormulaUsages lists affected formulas for UsedInFormulas.
+/// ConflictingPackageId is the package whose name is taken on package downloads;
+/// PostingId is the package posting a character download needs.
 /// </summary>
 public record ConflictResponse(
     string Code,
     string Message,
     Guid? ConflictingAbilityId = null,
     List<DefaultCharacterUsage>? Usages = null,
-    List<FormulaUsage>? FormulaUsages = null);
+    List<FormulaUsage>? FormulaUsages = null,
+    Guid? ConflictingPackageId = null,
+    Guid? PostingId = null);
 
 /// <summary>
 /// One formula that references a name being changed. AbilityId/AttributeId

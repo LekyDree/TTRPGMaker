@@ -191,10 +191,11 @@ public class TagsController : ControllerBase
             return NotFound();
         }
 
-        var inUse = await _db.AbilityDefinitionTags.AnyAsync(t => t.TagId == id);
+        var inUse = await _db.AbilityDefinitionTags.AnyAsync(t => t.TagId == id)
+            || await _db.PostingTags.AnyAsync(t => t.TagId == id);
         if (inUse)
         {
-            return Conflict("This tag is still used by at least one ability and can't be deleted.");
+            return Conflict("This tag is still used by at least one ability or posting and can't be deleted.");
         }
 
         _db.Tags.Remove(tag);
@@ -210,7 +211,7 @@ public class TagsController : ControllerBase
         catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
         {
             // An ability picked this tag up between our check above and the delete.
-            return Conflict("This tag is still used by at least one ability and can't be deleted.");
+            return Conflict("This tag is still used by at least one ability or posting and can't be deleted.");
         }
 
         return NoContent();

@@ -40,6 +40,14 @@ public class AbilityInstance
 
     public string? Description { get; set; }
 
+    /// <summary>
+    /// The community posting this came from, carried over from the definition it
+    /// was copied from, or the character posting it was downloaded with. Carried along by copies, so publishing it
+    /// later records lineage back to that posting.
+    /// </summary>
+    public Guid? OriginPostingId { get; set; }
+    public Posting? OriginPosting { get; set; }
+
     /// <summary>Position within its category, or within the character's uncategorized abilities.</summary>
     public int DisplayOrder { get; set; }
 

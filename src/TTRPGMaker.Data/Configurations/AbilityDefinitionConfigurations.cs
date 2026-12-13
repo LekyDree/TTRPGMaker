@@ -17,10 +17,8 @@ public class AbilityDefinitionConfiguration : IEntityTypeConfiguration<AbilityDe
         builder.Property(a => a.CreatedAt).HasDefaultValueSql("now()");
         builder.Property(a => a.UpdatedAt).HasDefaultValueSql("now()");
 
-        // OwnerId is nullable: null means this is a frozen, ownerless copy
-        // referenced only by an AbilityPosting (see that class's remarks).
-        // For rows that DO have an owner, deleting that user cascades -
-        // these are private working copies, not the published article.
+        // Deleting the user deletes their abilities (UsersController removes
+        // characters first, since instances point at definitions).
         builder.HasOne(a => a.Owner)
             .WithMany(u => u.AbilityDefinitions)
             .HasForeignKey(a => a.OwnerId)
@@ -40,6 +38,15 @@ public class AbilityDefinitionConfiguration : IEntityTypeConfiguration<AbilityDe
         // distinct in a unique index, so abilities with no package (the
         // personal library) can still share names freely.
         builder.HasIndex(a => new { a.PackageId, a.Name }).IsUnique();
+
+        // Where this came from on the community page. A posting is never
+        // hard-deleted once published (deleting one leaves a tombstone), so
+        // SetNull only matters for a discarded draft, which nothing can have
+        // downloaded anyway.
+        builder.HasOne(a => a.OriginPosting)
+            .WithMany()
+            .HasForeignKey(a => a.OriginPostingId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 
@@ -134,26 +141,5 @@ public class AbilityDefinitionTagConfiguration : IEntityTypeConfiguration<Abilit
             .WithMany()
             .HasForeignKey(t => t.TagId)
             .OnDelete(DeleteBehavior.Restrict);
-    }
-}
-
-/// <summary>
-/// Configuration for AbilityLineage. Deliberately does NOT call HasOne/
-/// HasForeignKey for ChildId/ParentId - those are plain Guid columns with
-/// no FK constraint at all (see the entity's remarks for why). We just
-/// index them for the lookups the application needs: "find this ability's
-/// parent" (by ChildId) and "find everything copied from this ability /
-/// does this ability have any copies" (by ParentId, used both for the
-/// lineage-pruning check on delete and for posting download counts).
-/// </summary>
-public class AbilityLineageConfiguration : IEntityTypeConfiguration<AbilityLineage>
-{
-    public void Configure(EntityTypeBuilder<AbilityLineage> builder)
-    {
-        builder.HasKey(l => l.Id);
-        builder.Property(l => l.Id).HasDefaultValueSql("gen_random_uuid()");
-
-        builder.HasIndex(l => l.ChildId);
-        builder.HasIndex(l => l.ParentId);
     }
 }

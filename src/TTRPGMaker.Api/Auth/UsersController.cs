@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Common;
 using TTRPGMaker.Data;
+using TTRPGMaker.Domain;
 
 namespace TTRPGMaker.Api.Auth;
 
@@ -22,8 +23,9 @@ public class UsersController : ControllerBase
     /// <summary>
     /// Permanently deletes the account and everything it owns: characters,
     /// packages (with their abilities and default characters), library
-    /// abilities, refresh tokens, likes and shares. Published content survives
-    /// as ownerless copies with the posting's publisher set to null. Body:
+    /// abilities, refresh tokens, likes, shares, notifications and unpublished
+    /// drafts. Published postings stay up with no publisher, and the account's
+    /// credits on them show as a deleted user. Body:
     /// { "password": "..." }. A wrong or missing password is a 401 / 400.
     /// Access tokens stop working immediately, and the refresh cookie is cleared.
     /// </summary>
@@ -57,6 +59,16 @@ public class UsersController : ControllerBase
         try
         {
             await using var transaction = await _db.Database.BeginTransactionAsync();
+
+            // Community: their likes go (and stop counting); their drafts and
+            // pending versions are thrown away. Their published postings stay
+            // (publisher set to null), as do their downloads and credits.
+            await _db.Postings.Where(p => p.Likes.Any(l => l.UserId == userId))
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.LikeCount, p => p.LikeCount - 1));
+            await _db.PostingLikes.Where(l => l.UserId == userId).ExecuteDeleteAsync();
+            await _db.Postings.Where(p => p.PublisherId == userId && p.Status == PostingStatus.Draft).ExecuteDeleteAsync();
+            await _db.PostingVersions.Where(v => v.Posting.PublisherId == userId && v.PublishedAt == null).ExecuteDeleteAsync();
+
             await _db.Characters.Where(c => c.OwnerId == userId).ExecuteDeleteAsync();
             await _db.Packages.Where(p => p.OwnerId == userId).ExecuteDeleteAsync();
             await _db.AbilityDefinitions.Where(a => a.OwnerId == userId).ExecuteDeleteAsync();

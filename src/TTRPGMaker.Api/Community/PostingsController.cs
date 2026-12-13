@@ -1,0 +1,587 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using TTRPGMaker.Api.Abilities;
+using TTRPGMaker.Api.Auth;
+using TTRPGMaker.Api.Common;
+using TTRPGMaker.Data;
+using TTRPGMaker.Domain;
+
+namespace TTRPGMaker.Api.Community;
+
+/// <summary>
+/// Community postings: publishing, versions, browsing, listing details,
+/// credits and lineage. Reading is open to everyone (signed in or not);
+/// changing a posting is for its publisher.
+/// </summary>
+[ApiController]
+[Route("api/postings")]
+[Authorize]
+public class PostingsController : ControllerBase
+{
+    private readonly TTRPGMakerDbContext _db;
+
+    public PostingsController(TTRPGMakerDbContext db)
+    {
+        _db = db;
+    }
+
+    // ----- Browse and read -----
+
+    /// <summary>
+    /// One tab of the community page: ?kind= is required. Optional ?search=
+    /// (name or listing description), ?tags= (repeatable, all must match; ability
+    /// postings only have tags), ?sort=Likes|Downloads|Published|Alphabetical|Trending
+    /// (default Likes), ?direction=Asc|Desc (default Desc, Asc for Alphabetical;
+    /// ignored by Trending), ?page= (from 1) and ?pageSize= (default 20, max 100).
+    /// </summary>
+    [HttpGet]
+    [AllowAnonymous]
+    public async Task<ActionResult<PostingPage>> Browse(
+        [FromQuery] PostingKind? kind,
+        [FromQuery] string? search = null,
+        [FromQuery] List<string>? tags = null,
+        [FromQuery] PostingSort sort = PostingSort.Likes,
+        [FromQuery] SortDirection? direction = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = PostingQueries.DefaultPageSize)
+    {
+        if (kind is null)
+        {
+            return BadRequest("'kind' is required: Ability, Package or Character.");
+        }
+
+        var error = PostingQueries.CheckPaging(page, pageSize) ?? FieldValidation.CheckNoNulls(search, "Search");
+        if (error is not null)
+        {
+            return BadRequest(error);
+        }
+
+        var query = _db.Postings.Where(p => p.Kind == kind && p.Status == PostingStatus.Active);
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var pattern = $"%{search.Trim()}%";
+            query = query.Where(p => EF.Functions.ILike(p.Name, pattern) || EF.Functions.ILike(p.Description ?? "", pattern));
+        }
+
+        foreach (var tag in (tags ?? new List<string>()).Select(TagNames.Normalize).Where(t => t.Length > 0).Distinct())
+        {
+            query = query.Where(p => p.Tags.Any(t => t.Tag.Name == tag));
+        }
+
+        return await PostingQueries.Page(query, sort, direction, page, pageSize, User.GetUserId());
+    }
+
+    /// <summary>A posting. Drafts are visible only to their publisher and collaborators; deleted postings show as tombstones.</summary>
+    [HttpGet("{id:guid}")]
+    [AllowAnonymous]
+    public async Task<ActionResult<PostingResponse>> Get(Guid id)
+    {
+        var posting = await PostingQueries.Load(_db, id, User.GetUserId());
+        return posting is null ? NotFound() : posting;
+    }
+
+    /// <summary>Published versions, newest first (plus the pending one, for the publisher and collaborators).</summary>
+    [HttpGet("{id:guid}/versions")]
+    [AllowAnonymous]
+    public async Task<ActionResult<List<VersionSummary>>> Versions(Guid id)
+    {
+        var userId = User.GetUserId();
+        if (!await PostingQueries.Visible(_db, userId).AnyAsync(p => p.Id == id))
+        {
+            return NotFound();
+        }
+
+        var insider = await PostingQueries.IsInsider(_db, id, userId);
+        var versions = await _db.PostingVersions.AsNoTracking().WithPackage()
+            .Where(v => v.PostingId == id && (insider || v.PublishedAt != null))
+            .OrderByDescending(v => v.VersionNumber)
+            .ToListAsync();
+        return versions.Select(PostingQueries.ToSummary).ToList();
+    }
+
+    /// <summary>One version with its full snapshot (content is null once the posting is deleted).</summary>
+    [HttpGet("{id:guid}/versions/{versionNumber:int}")]
+    [AllowAnonymous]
+    public async Task<ActionResult<VersionResponse>> Version(Guid id, int versionNumber)
+    {
+        var userId = User.GetUserId();
+        if (!await PostingQueries.Visible(_db, userId).AnyAsync(p => p.Id == id))
+        {
+            return NotFound();
+        }
+
+        var insider = await PostingQueries.IsInsider(_db, id, userId);
+        var version = await _db.PostingVersions.AsNoTracking().WithPackage()
+            .FirstOrDefaultAsync(v => v.PostingId == id && v.VersionNumber == versionNumber && (insider || v.PublishedAt != null));
+        return version is null ? NotFound() : PostingQueries.ToResponse(version);
+    }
+
+    /// <summary>
+    /// Everyone involved in making this posting: its publisher and collaborators,
+    /// then everyone credited on the postings it was built from (all the way up).
+    /// Each person is listed once with every role they had. Deleted accounts are
+    /// only counted, in deletedUserCount.
+    /// </summary>
+    [HttpGet("{id:guid}/credits")]
+    [AllowAnonymous]
+    public async Task<ActionResult<CreditsResponse>> Credits(Guid id)
+    {
+        if (!await PostingQueries.Visible(_db, User.GetUserId()).AnyAsync(p => p.Id == id))
+        {
+            return NotFound();
+        }
+
+        var credits = await _db.PostingCredits.AsNoTracking().Where(c => c.PostingId == id).ToListAsync();
+
+        var userIds = credits.Select(c => c.CreditedUserId).Distinct().ToList();
+        var users = await _db.Users.Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.Username);
+
+        var viaIds = credits.Select(c => c.ViaPostingId).Distinct().ToList();
+        var postings = await _db.Postings.Where(p => viaIds.Contains(p.Id))
+            .ToDictionaryAsync(p => p.Id, p => new { p.Name, p.Status });
+
+        var people = credits
+            .Where(c => users.ContainsKey(c.CreditedUserId))
+            .GroupBy(c => c.CreditedUserId)
+            .Select(g => new
+            {
+                // This posting's own publisher first, then its collaborators, then everyone upstream.
+                Rank = g.Any(c => c.ViaPostingId == id && c.Role == CreditRole.Publisher) ? 0
+                    : g.Any(c => c.ViaPostingId == id) ? 1 : 2,
+                User = new CreditedUser(g.Key, users[g.Key], g
+                    .OrderBy(c => c.ViaPostingId == id ? 0 : 1)
+                    .ThenBy(c => c.Role)
+                    .Select(c => postings.TryGetValue(c.ViaPostingId, out var p)
+                        ? new CreditEntry(c.Role, c.ViaPostingId, p.Name, p.Status)
+                        : new CreditEntry(c.Role, c.ViaPostingId, "Deleted posting", PostingStatus.Deleted))
+                    .ToList()),
+            })
+            .OrderBy(x => x.Rank)
+            .ThenBy(x => x.User.Username, StringComparer.Ordinal)
+            .Select(x => x.User)
+            .ToList();
+
+        var deleted = userIds.Count(u => !users.ContainsKey(u));
+        return new CreditsResponse(people, deleted);
+    }
+
+    /// <summary>The postings this one was built from (parents) and the published postings built from it (children).</summary>
+    [HttpGet("{id:guid}/lineage")]
+    [AllowAnonymous]
+    public async Task<ActionResult<LineageResponse>> Lineage(Guid id)
+    {
+        if (!await PostingQueries.Visible(_db, User.GetUserId()).AnyAsync(p => p.Id == id))
+        {
+            return NotFound();
+        }
+
+        var parentIds = _db.PostingLineages.Where(l => l.ChildPostingId == id).Select(l => l.ParentPostingId);
+        var childIds = _db.PostingLineages.Where(l => l.ParentPostingId == id).Select(l => l.ChildPostingId);
+
+        return new LineageResponse(await Refs(parentIds), await Refs(childIds));
+    }
+
+    private async Task<List<PostingRef>> Refs(IQueryable<Guid> ids)
+    {
+        var rows = await _db.Postings
+            .Where(p => ids.Contains(p.Id) && p.Status != PostingStatus.Draft)
+            .OrderBy(p => p.Name).ThenBy(p => p.Id)
+            .Select(p => new { p.Id, p.Kind, p.Name, p.Status, PublisherId = (Guid?)p.Publisher!.Id, PublisherName = p.Publisher!.Username })
+            .ToListAsync();
+        return rows.Select(r => new PostingRef(r.Id, r.Kind, r.Name, r.Status,
+            r.PublisherId is { } pid ? new UserRef(pid, r.PublisherName) : null)).ToList();
+    }
+
+    // ----- Publish -----
+
+    /// <summary>
+    /// Publishes one of your abilities, packages or characters. With no
+    /// collaborators it goes live at once (201, status Active). With
+    /// collaborators it's a draft (status Draft) until every one accepts and
+    /// you POST .../publish. Formula errors are a 400 FormulaErrors; formulas
+    /// that reference abilities not included are a 409 ExternalReferences until
+    /// '?acknowledgeWarnings=true'. requiredPackage is for characters only.
+    /// </summary>
+    [HttpPost]
+    public async Task<ActionResult<PostingResponse>> Create(CreatePostingRequest request, [FromQuery] bool acknowledgeWarnings = false)
+    {
+        var userId = User.RequireUserId();
+
+        var error = FieldValidation.CheckText<Posting>(_db, nameof(Posting.Description), request.Description, "Description")
+            ?? FieldValidation.CheckText<PostingVersion>(_db, nameof(PostingVersion.ReleaseNotes), request.ReleaseNotes, "Release notes")
+            ?? await PostingPublishing.CheckRequiredPackage(_db, request.Kind, request.RequiredPackage);
+        if (error is not null)
+        {
+            return BadRequest(error);
+        }
+
+        var (collaborators, collaboratorError) = await PostingPublishing.FindCollaborators(_db, userId, request.Collaborators);
+        if (collaboratorError is not null)
+        {
+            return BadRequest(collaboratorError);
+        }
+
+        var snapshot = await PostingSnapshots.Take(_db, userId, request.Kind, request.SourceId);
+        if (snapshot is null)
+        {
+            return BadRequest($"That {request.Kind.ToString().ToLowerInvariant()} doesn't exist.");
+        }
+
+        var problem = PostingPublishing.CheckFormulas(snapshot, acknowledgeWarnings);
+        if (problem is not null)
+        {
+            return problem;
+        }
+
+        var posting = new Posting
+        {
+            Kind = request.Kind,
+            PublisherId = userId,
+            Status = PostingStatus.Draft,
+            Name = snapshot.Name,
+            Description = Blank(request.Description),
+            Tags = snapshot.TagIds.Select(t => new PostingTag { TagId = t }).ToList(),
+        };
+        var version = NewVersion(posting, 1, snapshot, request.ReleaseNotes, request.RequiredPackage);
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        try
+        {
+            _db.Postings.Add(posting);
+            _db.PostingVersions.Add(version);
+            await _db.SaveChangesAsync();
+
+            if (collaborators.Count == 0)
+            {
+                await PostingPublishing.Publish(_db, posting, version);
+            }
+            else
+            {
+                await PostingPublishing.Invite(_db, posting.Id, userId, collaborators);
+                await _db.SaveChangesAsync();
+            }
+
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+        {
+            // A tag, collaborator or required package went away mid-request.
+            return Conflict(new ConflictResponse("Changed", "Something changed while publishing. Please try again."));
+        }
+
+        return CreatedAtAction(nameof(Get), new { id = posting.Id }, await PostingQueries.Load(_db, posting.Id, userId));
+    }
+
+    /// <summary>
+    /// Adds a version, snapshotted from an item of the posting's kind (any of
+    /// yours, not only the original). It's published at once unless it invites
+    /// new collaborators, in which case it's the pending version until they
+    /// accept (existing collaborators don't confirm again). Only one pending
+    /// version at a time (409 PendingVersionExists). Same formula checks as publishing.
+    /// </summary>
+    [HttpPost("{id:guid}/versions")]
+    public async Task<ActionResult<PostingResponse>> CreateVersion(
+        Guid id, CreateVersionRequest request, [FromQuery] bool acknowledgeWarnings = false)
+    {
+        var userId = User.RequireUserId();
+        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        if (posting is null)
+        {
+            return NotFound();
+        }
+
+        if (await _db.PostingVersions.AnyAsync(v => v.PostingId == id && v.PublishedAt == null))
+        {
+            return Conflict(new ConflictResponse("PendingVersionExists",
+                "This posting already has a version waiting to be published. Publish or discard it first."));
+        }
+
+        var error = FieldValidation.CheckText<PostingVersion>(_db, nameof(PostingVersion.ReleaseNotes), request.ReleaseNotes, "Release notes")
+            ?? await PostingPublishing.CheckRequiredPackage(_db, posting.Kind, request.RequiredPackage);
+        if (error is not null)
+        {
+            return BadRequest(error);
+        }
+
+        var (collaborators, collaboratorError) = await PostingPublishing.FindCollaborators(_db, userId, request.Collaborators);
+        if (collaboratorError is not null)
+        {
+            return BadRequest(collaboratorError);
+        }
+
+        var snapshot = await PostingSnapshots.Take(_db, userId, posting.Kind, request.SourceId);
+        if (snapshot is null)
+        {
+            return BadRequest($"That {posting.Kind.ToString().ToLowerInvariant()} doesn't exist.");
+        }
+
+        var problem = PostingPublishing.CheckFormulas(snapshot, acknowledgeWarnings);
+        if (problem is not null)
+        {
+            return problem;
+        }
+
+        var acceptedIds = await _db.PostingCollaborators
+            .Where(c => c.PostingId == id && c.Status == CollaboratorStatus.Accepted)
+            .Select(c => c.UserId)
+            .ToListAsync();
+        var newCollaborators = collaborators.Where(u => !acceptedIds.Contains(u.Id)).ToList();
+
+        var version = NewVersion(posting, await PostingPublishing.NextVersionNumber(_db, id), snapshot, request.ReleaseNotes, request.RequiredPackage);
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        try
+        {
+            _db.PostingVersions.Add(version);
+            await _db.SaveChangesAsync();
+
+            if (newCollaborators.Count == 0)
+            {
+                await PostingPublishing.Publish(_db, posting, version);
+            }
+            else
+            {
+                await PostingPublishing.Invite(_db, id, userId, newCollaborators);
+                await _db.SaveChangesAsync();
+            }
+
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            return Conflict(new ConflictResponse("PendingVersionExists", "Another version was added at the same time. Please try again."));
+        }
+        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
+        {
+            return Conflict(new ConflictResponse("Changed", "Something changed while publishing. Please try again."));
+        }
+
+        return await PostingQueries.Load(_db, id, userId) is { } response ? response : NotFound();
+    }
+
+    /// <summary>
+    /// Publishes the pending draft (a never-published posting, or a pending
+    /// version). 409 CollaboratorsPending (with the collaborators) while any
+    /// collaborator hasn't accepted; declined ones must be removed first.
+    /// </summary>
+    [HttpPost("{id:guid}/publish")]
+    public async Task<ActionResult<PostingResponse>> Publish(Guid id)
+    {
+        var userId = User.RequireUserId();
+        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        if (posting is null)
+        {
+            return NotFound();
+        }
+
+        var version = await _db.PostingVersions.FirstOrDefaultAsync(v => v.PostingId == id && v.PublishedAt == null);
+        if (version is null)
+        {
+            return Conflict(new ConflictResponse("NothingToPublish", "This posting has no draft waiting to be published."));
+        }
+
+        var waiting = await _db.PostingCollaborators
+            .Include(c => c.User)
+            .Where(c => c.PostingId == id && c.Status != CollaboratorStatus.Accepted)
+            .OrderBy(c => c.InvitedAt)
+            .ToListAsync();
+        if (waiting.Count > 0)
+        {
+            return Conflict(new PublishProblemResponse("CollaboratorsPending",
+                "Every collaborator has to accept before this can be published. Remove anyone who declined.",
+                Collaborators: waiting.Select(PostingQueries.ToResponse).ToList()));
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        try
+        {
+            await PostingPublishing.Publish(_db, posting, version);
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ConflictResponse("Changed", "Something changed while publishing. Please try again."));
+        }
+
+        return await PostingQueries.Load(_db, id, userId) is { } response ? response : NotFound();
+    }
+
+    /// <summary>
+    /// Throws away the pending draft. A posting that was never published is
+    /// deleted outright; otherwise only the pending version goes, along with
+    /// collaborators who were invited for it and never credited.
+    /// </summary>
+    [HttpDelete("{id:guid}/draft")]
+    public async Task<IActionResult> DiscardDraft(Guid id)
+    {
+        var userId = User.RequireUserId();
+        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        if (posting is null)
+        {
+            return NotFound();
+        }
+
+        if (posting.Status == PostingStatus.Draft)
+        {
+            await _db.Postings.Where(p => p.Id == id).ExecuteDeleteAsync();
+            return NoContent();
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        var removed = await _db.PostingVersions.Where(v => v.PostingId == id && v.PublishedAt == null).ExecuteDeleteAsync();
+        if (removed == 0)
+        {
+            return Conflict(new ConflictResponse("NothingToPublish", "This posting has no draft to discard."));
+        }
+
+        await _db.PostingCollaborators
+            .Where(c => c.PostingId == id
+                && !_db.PostingCredits.Any(k => k.PostingId == id && k.ViaPostingId == id && k.CreditedUserId == c.UserId))
+            .ExecuteDeleteAsync();
+        await transaction.CommitAsync();
+        return NoContent();
+    }
+
+    // ----- Edit and delete -----
+
+    private static readonly string[] PatchableFields = { "description" };
+
+    /// <summary>Edits the listing: { "description": ... } (null clears it).</summary>
+    [HttpPatch("{id:guid}")]
+    public async Task<ActionResult<PostingResponse>> Patch(Guid id, JsonElement body)
+    {
+        var patch = PatchBody.TryParse(body, PatchableFields, out var parseError);
+        if (patch is null)
+        {
+            return BadRequest(parseError);
+        }
+
+        var userId = User.RequireUserId();
+        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        if (posting is null)
+        {
+            return NotFound();
+        }
+
+        if (patch.Has("description"))
+        {
+            if (!patch.TryGetString("description", allowNull: true, out var description, out var error))
+            {
+                return BadRequest(error);
+            }
+
+            error = FieldValidation.CheckText<Posting>(_db, nameof(Posting.Description), description, "Description");
+            if (error is not null)
+            {
+                return BadRequest(error);
+            }
+
+            posting.Description = Blank(description);
+        }
+
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return NotFound();
+        }
+
+        return await PostingQueries.Load(_db, id, userId) is { } response ? response : NotFound();
+    }
+
+    /// <summary>
+    /// Replaces an ability posting's tags: { "tags": ["fire", "magic"] }. They
+    /// become the ability's tags when someone downloads it.
+    /// </summary>
+    [HttpPut("{id:guid}/tags")]
+    public async Task<ActionResult<List<string>>> SetTags(Guid id, SetPostingTagsRequest request)
+    {
+        var userId = User.RequireUserId();
+        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        if (posting is null)
+        {
+            return NotFound();
+        }
+
+        if (posting.Kind != PostingKind.Ability)
+        {
+            return BadRequest("Only ability postings have tags.");
+        }
+
+        var (tags, error) = await TagStore.GetOrCreate(_db, request.Tags);
+        if (error is not null)
+        {
+            return BadRequest(error);
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await _db.PostingTags.Where(t => t.PostingId == id).ExecuteDeleteAsync();
+        _db.PostingTags.AddRange(tags.Select(t => new PostingTag { PostingId = id, TagId = t.Id }));
+        try
+        {
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation() || ex.IsUniqueViolation())
+        {
+            return Conflict(new ConflictResponse("Changed", "Something changed while saving the tags. Please try again."));
+        }
+
+        return tags.Select(t => t.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// Deletes a posting. A draft is deleted outright. A published posting
+    /// becomes a tombstone: it leaves browse and can't be liked or downloaded,
+    /// its versions' content is removed, but its name, credits and lineage stay.
+    /// Copies people already downloaded are theirs and aren't touched.
+    /// </summary>
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id)
+    {
+        var userId = User.RequireUserId();
+        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId);
+        if (posting is null || posting.Status == PostingStatus.Deleted)
+        {
+            return posting is null ? NotFound() : NoContent();
+        }
+
+        if (posting.Status == PostingStatus.Draft)
+        {
+            await _db.Postings.Where(p => p.Id == id).ExecuteDeleteAsync();
+            return NoContent();
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await _db.PostingVersions.Where(v => v.PostingId == id && v.PublishedAt == null).ExecuteDeleteAsync();
+        await _db.PostingVersions.Where(v => v.PostingId == id).ExecuteUpdateAsync(s => s.SetProperty(v => v.Content, (string?)null));
+        await _db.PostingTags.Where(t => t.PostingId == id).ExecuteDeleteAsync();
+        await _db.PostingCollaborators
+            .Where(c => c.PostingId == id && c.Status != CollaboratorStatus.Accepted)
+            .ExecuteDeleteAsync();
+        await _db.Postings.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.Status, PostingStatus.Deleted)
+            .SetProperty(p => p.DeletedAt, DateTimeOffset.UtcNow));
+        await transaction.CommitAsync();
+        return NoContent();
+    }
+
+    private static PostingVersion NewVersion(Posting posting, int number, TakenSnapshot snapshot, string? releaseNotes, RequiredPackageRequest? required) => new()
+    {
+        Posting = posting,
+        VersionNumber = number,
+        Name = snapshot.Name,
+        ReleaseNotes = Blank(releaseNotes),
+        Content = snapshot.Content,
+        OriginPostingIds = snapshot.Origins,
+        RequiredPackagePostingId = required?.PostingId,
+        PackageRequirement = required?.Requirement,
+    };
+
+    private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
+}

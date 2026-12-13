@@ -36,6 +36,9 @@ src/
     Auth/               AuthController, AuthDtos, TokenService, ClaimsPrincipalExtensions
     Abilities/          abilities, attributes, enum options, tags, move/copy, helpers
     Packages/           PackagesController, PackageDtos
+    DefaultCharacters/  templates, their categories and abilities
+    Characters/         characters, ability/attribute instances, CharacterResolution
+    Community/          postings, versions, downloads, likes, collaborators, credits, notifications, profiles
     Common/             FieldValidation, DbErrors, EmailAddresses, ConflictResponse
 tests/TTRPGMaker.Tests/     xunit unit tests (formula engine, resolution engine), no database
 tests/TTRPGMaker.Api.Tests/ xunit API tests: the real API in memory against a test database
@@ -54,24 +57,21 @@ Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, wh
 - **Character sharing:** `CharacterShare` join table, `View` / `Edit` permission. No endpoints yet: sharing will come with **groups** (see the NOT-done list).
 - No PDF export planned.
 
-### Ownership, publishing and community (designed and in the schema, endpoints not built)
-
-- Owned content has `OwnerId`. A row with **`OwnerId == null` is a frozen, ownerless copy** that only a Posting points to. This applies to `AbilityDefinition`, `Package` and `Character`.
-- Postings: `AbilityPosting`, `PackagePosting`, `CharacterPosting` have `PublisherId` (**SetNull** on user delete) and `Status` (Active). Everything posted is public. There is no "IsPublished" flag: a posting existing is what means published.
-- Likes: `AbilityLike`, `PackageLike`, `CharacterLike` are existence rows. Like counts are derived by counting rows.
-- Lineage: `AbilityLineage`, `PackageLineage`, `CharacterLineage` are `Id`, `ChildId`, `ParentId` with indexes and **no foreign keys**, never touched by deletes. Download counts are derived by counting lineage rows by `ParentId`. Every copy, upload or download creates a lineage edge. Copying a package does not create per-ability lineage. Pruning dead leaf lineage rows is application-side and NOT implemented.
+### Ownership
+- `OwnerId` is **required** on `AbilityDefinition`, `Package` and `Character` (the old "ownerless frozen copy" design is gone: published content is a JSON snapshot on `PostingVersion`).
 - Users are **hard-deleted** (`DELETE /api/users/me`).
 
 ## Packages and abilities: current product rules
 
-- Package names are **unique per user**, case-sensitive like usernames. Unique index `(OwnerId, Name)` (ownerless copies have null `OwnerId`, so they are exempt).
+- Package names are **unique per user**, case-sensitive like usernames. Unique index `(OwnerId, Name)`.
 - Ability names are **unique within a package**: unique index `(PackageId, Name)`. Abilities with `PackageId == null` (the personal library) may share names.
 - An ability is either in the personal library (`PackageId` null) or in exactly one package.
 - Deleting a package **deletes its abilities**, and is blocked with a 409 if any character was made from the package or any character holds a copy of one of its abilities (`Character.PackageId` is Restrict, `AbilityInstance.SourceId` is Restrict). It cascades to default characters.
 - **Move** (`POST /api/abilities/{id}/move`, body `{ packageId }`, query `?replaceExisting=true` and `?defaultCharacters=Remove|ReplaceWithMoved`). `packageId: null` means the library.
   - Name clash in the target package: **409 `NameConflict`** with `conflictingAbilityId`. Retry with `?replaceExisting=true` to delete the clashing ability. That is blocked with 409 `AbilityInUse` if a character has it.
   - Default-character entries of the moved ability are removed when it leaves its package. Entries of a replaced ability are removed or re-pointed. If any are affected, the API returns **409 `UsedInDefaultCharacters`** with a list of usages until the request sends `?defaultCharacters=Remove` or `?defaultCharacters=ReplaceWithMoved`. The frontend shows the warning and the replace/remove/cancel choice.
-- **Copy** (`POST /api/abilities/{id}/copy`, body `{ packageId }`, same query parameters as move). Copies attributes, enum options and tags, and records an `AbilityLineage` edge.
+- **Copy** (`POST /api/abilities/{id}/copy`, body `{ packageId }`, same query parameters as move). Copies attributes, enum options and tags.
+  - The copy keeps the source's `OriginPostingId` (no lineage row: lineage is between postings now).
   - Same package (or library to library): the copy is named `"X Copy"`, then `"X Copy 2"`, `"X Copy 3"`... (`CopyNaming`).
   - Different package, no name clash: the name is unchanged.
   - Different package with a clash: the same `NameConflict` / `AbilityInUse` / `UsedInDefaultCharacters` flow as move, with `?replaceExisting=true` and `?defaultCharacters=...`.
@@ -100,7 +100,7 @@ Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, wh
 - JWT access token valid 1 hour, `sub` = user id. **`options.MapInboundClaims = false;` is required** in `AddJwtBearer`, or `sub` gets remapped and `RequireUserId` fails with a 500.
 - Refresh tokens are DB-backed (`RefreshToken` entity), stored as a SHA-256 hash, sent as an httpOnly cookie named `refreshToken`, **rotated on every refresh**. Lifetime is 1 day, or 30 days with remember-me.
 - Emails are validated, lowercased and unique. Email confirmation by link is NOT implemented.
-- **Account deletion:** `DELETE /api/users/me` with body `{ password }` (`Auth/UsersController.cs`). 400 if the password is missing, 401 if it's wrong. It deletes in an order that respects the Restrict FKs (characters, then packages, then library abilities, then the user, which cascades refresh tokens, likes and shares), in one transaction, and clears the refresh cookie. Published content will survive through ownerless copies (posting `PublisherId` is SetNull).
+- **Account deletion:** `DELETE /api/users/me` with body `{ password }` (`Auth/UsersController.cs`). 400 if the password is missing, 401 if it's wrong. In one transaction it: decrements `LikeCount` on postings the user liked and deletes those likes, deletes their draft postings and pending versions, then deletes characters, packages and library abilities (an order that respects the Restrict FKs), then the user (cascading refresh tokens, shares, collaborator rows, notifications). It clears the refresh cookie. Published postings stay (`PublisherId` SetNull), downloads stay (`PostingDownload.UserId` SetNull, so counts stay true), and credits stay (no FK), shown as a deleted user.
 - `OnTokenValidated` in `Program.cs` rejects a token whose user no longer exists, so a deleted account's unexpired access token is a 401 at once (one primary-key lookup per authenticated request).
 
 ## Abilities, attributes, enums, tags (done and tested)
@@ -160,9 +160,50 @@ Code in `src/TTRPGMaker.Api/Characters/`. Everything is scoped to the character'
 - Applies to PUT/PATCH of ability instances and attribute instances (scope: every formula on the character), and of **package** ability definitions and definition attributes (scope: that package's formulas; attribute renames also match `this.[X]` in the same ability). **Library definitions (no package) never check or rewrite formulas.** Definition rewrites never touch characters (copy-on-add).
 - `playground/Scratch` is currently a one-off converter from the old unbracketed syntax (dry run by default, `-- --apply` to write and recompute every character). The local DB had no formulas to convert.
 
+## Community (done and tested, phase 1)
+
+Code in `src/TTRPGMaker.Api/Community/`. Entities in `Domain/Entities/Postings.cs`, enums in `Domain/CommunityEnums.cs`, configs in `Data/Configurations/PostingConfigurations.cs`.
+
+### Schema
+- **`Posting`**: the stable listing (one table for all kinds). Fields: `Kind` (Ability/Package/Character), `PublisherId` (SetNull), `Status` (Draft/Active/Deleted), `Name` (copy of the latest version's item name; postings have no name of their own), optional listing `Description` (separate from the item's), cached `LikeCount` / `DownloadCount` (check constraints >= 0), `CreatedAt`, `PublishedAt`, `LastVersionAt`, `DeletedAt`.
+- **`PostingVersion`**: `VersionNumber`, `Name`, `ReleaseNotes`, `Content` (jsonb snapshot, null once the posting is deleted), `RequiredPackagePostingId` + `PackageRequirement` (Warn/Require, characters only), `OriginPostingIds` (uuid[]: where the snapshotted content came from), `PublishedAt` (null = the pending draft; at most one per posting, partial unique index). **Versions can't be deleted.**
+- Snapshot JSON shapes are records in `PostingSnapshots.cs` (`AbilitySnapshot`, `PackageSnapshot` with abilities + tags + default characters, `CharacterSnapshot` with categories, abilities and current values). Lists are in display order, and categories/entries refer to things by name.
+- **`PostingLike`** (unique `(UserId, PostingId)`, Cascade on user) and **`PostingDownload`** (unique `(UserId, PostingId)`, first download only; `UserId` SetNull on user delete). Both are written with `INSERT ... ON CONFLICT DO NOTHING`, and the cached count changes only if a row was inserted. The rows are the truth, the counters are for sorting.
+- **`PostingCollaborator`**: `(PostingId, UserId)` unique, `Status` Pending/Accepted/Declined.
+- **`PostingCredit`**: `(PostingId, CreditedUserId, Role Publisher|Collaborator, ViaPostingId)`. `CreditedUserId` and `ViaPostingId` have **no FKs**. `ViaPostingId == PostingId` means the posting's own people; otherwise they came from an ancestor. Credits are **materialized at publish time**: own publisher + accepted collaborators + every credit row of every parent posting (parents' rows already include their ancestors). They only grow. A missing user means a deleted account; the API returns only `deletedUserCount` for those (user ids are never reused).
+- **`PostingLineage`**: `(ChildPostingId, ParentPostingId)`, no FKs, written at publish from the version's `OriginPostingIds`.
+- **`OriginPostingId`** (SetNull FK) on `Package`, `AbilityDefinition`, `Character`, `AbilityInstance`. Set on download, and carried along by ability copy and copy-on-add to characters (`CharacterQueries.Snapshot`).
+- **`PostingTag`** (ability postings only, Restrict on tag; `TagsController` delete checks it). Initial tags come from the ability. They're editable on the posting, and are what the downloaded ability gets.
+- **`Notification`**: `UserId`, `Type` (CollaborationInvite/Accepted/Declined/CollaboratorLeft), `PostingId` (Cascade; only drafts are ever hard-deleted), `ActorId` (SetNull), `ReadAt`. Typed columns, and the frontend writes the text.
+- **Published postings are never hard-deleted.** `DELETE` makes a tombstone (status Deleted, content cleared, tags and pending stuff removed) so lineage and credits keep working. Only never-published drafts are really deleted.
+
+### Endpoints
+- `POST /api/postings` `{ kind, sourceId, description?, releaseNotes?, collaborators?: [usernames], requiredPackage?: { postingId, requirement } }`. No collaborators: Active at once. Collaborators: Draft plus invites.
+  - Formula errors: **400 `FormulaErrors`** (`PublishProblemResponse.FormulaErrors`). Definitions are evaluated with default values via `PublishChecks`. Characters use their stored `FormulaError`.
+  - Formulas referencing abilities not included: **409 `ExternalReferences`** until `?acknowledgeWarnings=true`. Errors that depend on an outside reference count as warnings, not errors.
+- `POST /api/postings/{id}/versions` `{ sourceId, releaseNotes?, collaborators?, requiredPackage? }`. Same checks. Published at once unless it invites *new* collaborators (accepted ones don't re-confirm). 409 `PendingVersionExists`.
+- `POST /api/postings/{id}/publish` publishes the pending draft. 409 `CollaboratorsPending` (with list) until all accepted; declined ones must be removed. 409 `NothingToPublish`.
+- `DELETE /api/postings/{id}/draft` discards the draft (a never-published posting is deleted, otherwise only the pending version and uncredited collaborators go).
+- `PATCH /api/postings/{id}` `{ description }`. `PUT /api/postings/{id}/tags` `{ tags }` (ability postings only). `DELETE /api/postings/{id}` (tombstone).
+- Reads are **`[AllowAnonymous]`**: `GET /api/postings?kind=` (required; `search`, `tags` (AND), `sort=Likes|Downloads|Published|Alphabetical|Trending` default Likes, `direction=Asc|Desc` default Desc (Asc for Alphabetical, ignored by Trending), `page`, `pageSize` ≤ 100; returns `{ items, page, pageSize, totalCount }`). Trending = likes + downloads in the last 7 days (`PostingQueries.TrendingWindow`).
+  - `GET /api/postings/{id}` (drafts only for publisher/collaborators; `pendingVersion` and non-accepted collaborators only for them).
+  - `GET .../versions`, `GET .../versions/{n}` (with `content`), `GET .../credits` (`{ users: [{ userId, username, credits: [{ role, postingId, postingName, postingStatus }] }], deletedUserCount }`: own publisher, then own collaborators, then upstream by username), `GET .../lineage` (direct parents and children), `GET .../collaborators`.
+  - `GET /api/profiles/{username}` (counts per kind) and `GET /api/profiles/{username}/postings`.
+- `GET /api/users/me/postings` (all statuses, `?kind=&status=`), `GET /api/users/me/collaborations` (`?status=`).
+- Collaborators:
+  - `POST /api/postings/{id}/collaborators` `{ username }` (only while a draft exists).
+  - `POST .../collaborators/me/accept` and `.../decline`.
+  - `DELETE .../collaborators/{userId}`. You can always remove yourself, which also deletes your Collaborator credits via that posting everywhere and notifies the publisher. The publisher can only remove non-accepted collaborators (409 `CollaboratorAccepted`).
+- `PUT` / `DELETE /api/postings/{id}/like` (idempotent, returns `{ liked, likeCount }`; own postings allowed).
+- `POST /api/postings/{id}/download` `{ version?, packageId? }` (packageId for abilities: null = library). Returns 201 `{ kind, id, name, version, packageId }`.
+  - Name clash (ability in the target package, or one of your packages): 409 `NameConflict` (`conflictingAbilityId` / `conflictingPackageId`) until `?onNameConflict=Replace` or `?onNameConflict=Rename&name=...`.
+  - Replace uses `AbilityInUse` / `PackageInUse` / `UsedInDefaultCharacters` + `?defaultCharacters=`.
+  - Characters with a required/recommended package: 409 `PackageRequired` / `PackageRecommended` (`postingId`) until `?requiredPackage=Download` (latest version, 409 `RequiredPackageNameConflict` → `?requiredPackageName=`), `?requiredPackageId=` (one of yours), or `?requiredPackage=Skip` (Warn only). The character gets `PackageId`, and its instances get `SourceId` = the package's same-named abilities. Then it's recomputed.
+- Notifications: `GET /api/notifications?unreadOnly=` (newest 200), `GET .../unread-count`, `POST .../{id}/read`, `POST .../read-all`, `DELETE .../{id}`. Polled; no push yet.
+
 ## What is NOT done (in rough build order)
 
-1. **Community:** postings, browse, copy, likes, lineage pruning. Published and community content works through ownerless copies plus postings (see above).
+1. **Community, phase 2 and 3:** comments on postings, then reports and moderation (any user reports; admins review and remove; planned as an `IsAdmin` flag on users). Notifications are ready for more types. Search is plain ILike (no full-text/trigram yet).
 2. **Groups:** users create groups with GMs. GMs choose which package(s) are allowed (or all packages and abilities). Members add characters made from a default character of an allowed package, and reference the GM's hosted package rather than having their own copy. GM rules control how much members can change their characters/ability instances, whether they can add, delete or change package abilities, whether members can see each other's characters, and more. GMs can edit members' characters in the group. Character sharing (`CharacterShare`) fits in here.
 3. **Frontend** (React + Tailwind).
 4. Email confirmation by link.
@@ -174,7 +215,7 @@ dotnet ef migrations add <Name> --project src/TTRPGMaker.Data --startup-project 
 dotnet ef database update --project src/TTRPGMaker.Data --startup-project src/TTRPGMaker.Api
 ```
 
-When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `FormulaResolution`.
+When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `Community`.
 
 ## Testing notes
 
@@ -184,12 +225,12 @@ When a new constraint could fail on existing rows, hand-edit the migration to ad
   - `Infrastructure/ApiFactory`: runs the API in the Development environment, but swaps the DbContext to a **test database**. Its name is the dev connection string's database plus `_test`, or the full connection string in the `TTRPGMAKER_TEST_CONNECTION` environment variable. The name must end in `_test`, because every run **drops and re-migrates** it (`EnsureDeleted` + `Migrate`). The Postgres user needs CREATEDB, which the local one has.
   - `ApiClient` is one user (`NewUser()` registers a fresh one): `Get/Post/Put/Patch/Delete`, returning `ApiResponse` with `Expect(status)` (failures show the request and body), JSON access (`S`, `I`, `A`, `Names`, `Ordered()` for `"Name:displayOrder"`), `Code` for 409 codes, `RefreshCookie`. `NewClient(handleCookies: false)` plus `Cookie` replays cookies by hand.
   - Every test registers its own users, so tests don't share data. All test classes are in one xunit collection (they share the factory), and the project turns off parallel collections.
-  - Files: `AuthTests` (register, login, refresh rotation, logout, account deletion), `DefaultCharacterTests`, `CharacterTests`, `ResolutionTests`, `AbilityTransferTests`. Areas built before Claude Code (abilities, attributes, enum options, tags, packages) are only covered where later features touch them.
+  - Files: `AuthTests` (register, login, refresh rotation, logout, account deletion), `DefaultCharacterTests`, `CharacterTests`, `ResolutionTests`, `AbilityTransferTests`, `CommunityTests`. `Factory.NewClient()` without registering is an anonymous client. Areas built before Claude Code (abilities, attributes, enum options, tags, packages) are only covered where later features touch them.
 - New features get API tests in this project. Manual testing in Postman against `http://localhost:5063` still works: set the Body type to raw JSON, or you get a 415. The dev database must be migrated first.
 
 ## Original-handoff items that changed
 
 - `AbilityDefinition.PackageId` delete behavior is now **Cascade** (was SetNull). Deleting a package deletes its abilities. To keep an ability, move it out first.
 - `SourceId` soft references are **Restrict** (were SetNull).
-- Users are hard-deleted, and published content survives via ownerless copies.
+- Users are hard-deleted. Published content is a JSON snapshot on `PostingVersion` (the ownerless-copy design and the per-type posting, like and lineage tables were dropped in the `Community` migration).
 - EF package versions were pinned to `8.0.10` earlier. That is fine now that restore works on the developer's machine.

@@ -131,7 +131,7 @@ public class AbilityTransfersController : ControllerBase
     }
 
     /// <summary>
-    /// Copies the ability (attributes, enum options and tags included). Copying
+    /// Copies the ability (attributes, enum options, tags and community origin included). Copying
     /// into the same package (or library) names it "X Copy", "X Copy 2", ... A
     /// different package keeps the name, and a name clash there is handled like a move.
     /// </summary>
@@ -208,6 +208,8 @@ public class AbilityTransfersController : ControllerBase
             PackageId = existing is null ? request.PackageId : null,
             Name = name,
             Description = source.Description,
+            // A copy of something downloaded still came from that posting.
+            OriginPostingId = source.OriginPostingId,
             Attributes = source.Attributes.Select(at => new AttributeDefinition
             {
                 Name = at.Name,
@@ -227,8 +229,6 @@ public class AbilityTransfersController : ControllerBase
         {
             _db.AbilityDefinitions.Add(copy);
             await _db.SaveChangesAsync(); // the database assigns copy.Id
-
-            _db.AbilityLineages.Add(new AbilityLineage { ChildId = copy.Id, ParentId = source.Id });
 
             if (existing is not null)
             {

@@ -43,6 +43,12 @@ public class AbilityInstanceConfiguration : IEntityTypeConfiguration<AbilityInst
             .WithMany()
             .HasForeignKey(a => a.SourceId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        // The community posting this ability came from, carried over from its definition.
+        builder.HasOne(a => a.OriginPosting)
+            .WithMany()
+            .HasForeignKey(a => a.OriginPostingId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 

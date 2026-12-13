@@ -17,33 +17,21 @@ public class PackageConfiguration : IEntityTypeConfiguration<Package>
         builder.Property(p => p.CreatedAt).HasDefaultValueSql("now()");
         builder.Property(p => p.UpdatedAt).HasDefaultValueSql("now()");
 
-        // OwnerId is nullable: null means this is a frozen, ownerless copy
-        // referenced only by a PackagePosting. For rows that DO have an
-        // owner, deleting that user cascades - these are private working
-        // copies, not the published article.
         builder.HasOne(p => p.Owner)
             .WithMany(u => u.Packages)
             .HasForeignKey(p => p.OwnerId)
             .OnDelete(DeleteBehavior.Cascade);
 
         // Package names are unique per user (case-sensitive, like usernames).
-        // Ownerless frozen copies have a NULL OwnerId, so they're exempt.
         builder.HasIndex(p => new { p.OwnerId, p.Name }).IsUnique();
-    }
-}
 
-/// <summary>
-/// See <see cref="Configurations.AbilityLineageConfiguration"/> remarks -
-/// same reasoning, no FK constraint on ChildId/ParentId.
-/// </summary>
-public class PackageLineageConfiguration : IEntityTypeConfiguration<PackageLineage>
-{
-    public void Configure(EntityTypeBuilder<PackageLineage> builder)
-    {
-        builder.HasKey(l => l.Id);
-        builder.Property(l => l.Id).HasDefaultValueSql("gen_random_uuid()");
-
-        builder.HasIndex(l => l.ChildId);
-        builder.HasIndex(l => l.ParentId);
+        // Where this came from on the community page. A posting is never
+        // hard-deleted once published (deleting one leaves a tombstone), so
+        // SetNull only matters for a discarded draft, which nothing can have
+        // downloaded anyway.
+        builder.HasOne(p => p.OriginPosting)
+            .WithMany()
+            .HasForeignKey(p => p.OriginPostingId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }

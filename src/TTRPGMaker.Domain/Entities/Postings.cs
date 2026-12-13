@@ -1,94 +1,254 @@
 namespace TTRPGMaker.Domain;
 
 /// <summary>
-/// A community listing for an ability. This is what actually makes an
-/// ability visible on the community page - there is no "IsPublished" flag
-/// on AbilityDefinition itself.
+/// A community listing: one published ability, package or character. The
+/// posting is the stable thing that likes, downloads, credits and lineage
+/// attach to; the content itself lives in its <see cref="PostingVersion"/>s,
+/// each an immutable JSON snapshot taken when that version was published.
+/// The newest published version is the one shown.
 ///
-/// Publishing copies the ability (and its attributes/enum options/tags)
-/// into a brand new AbilityDefinition with OwnerId == null, and this
-/// posting points at that frozen copy via <see cref="PostedAbilityId"/>.
-/// The publisher's own working copy (the one they edited and clicked
-/// "publish" on) is untouched and stays in their library - editing it
-/// later does not affect what's posted, exactly like every other
-/// copy-on-add in this app.
+/// A posting has no name of its own: <see cref="Name"/> is a copy of the
+/// latest version's item name, kept here for search and sorting.
+/// <see cref="Description"/> is the posting's own optional listing text,
+/// separate from the item's description.
 ///
-/// Likes and download counts are intentionally not stored here - see
-/// <see cref="AbilityLike"/> (count rows for likes) and
-/// <see cref="AbilityLineage"/> (count rows where ParentId ==
-/// PostedAbilityId for downloads) to avoid duplicating information that
-/// can be derived.
+/// <see cref="LikeCount"/> and <see cref="DownloadCount"/> are cached counts
+/// of the <see cref="PostingLike"/> / <see cref="PostingDownload"/> rows,
+/// updated in the same transaction, so browse can sort on them cheaply. The
+/// rows are the truth.
+///
+/// Postings are never hard-deleted once published. Deleting one makes it a
+/// tombstone (<see cref="PostingStatus.Deleted"/>): its version content is
+/// removed, but the row, its name and its credits stay so lineage keeps
+/// working. Only never-published drafts are really deleted.
 /// </summary>
-public class AbilityPosting
+public class Posting
 {
     public Guid Id { get; set; }
 
-    /// <summary>Null if the publishing user has since been deleted - the posting itself still stands.</summary>
+    public PostingKind Kind { get; set; }
+
+    /// <summary>Null if the publisher's account has been deleted.</summary>
     public Guid? PublisherId { get; set; }
     public User? Publisher { get; set; }
 
-    /// <summary>The frozen, ownerless AbilityDefinition this posting makes public.</summary>
-    public Guid PostedAbilityId { get; set; }
-    public AbilityDefinition PostedAbility { get; set; } = null!;
-
     public PostingStatus Status { get; set; }
+
+    /// <summary>The latest version's item name (the draft's while the posting is a draft).</summary>
+    public required string Name { get; set; }
+
+    /// <summary>The posting's own optional listing description.</summary>
+    public string? Description { get; set; }
+
+    public int LikeCount { get; set; }
+
+    public int DownloadCount { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>When version 1 was published. Null while a draft.</summary>
+    public DateTimeOffset? PublishedAt { get; set; }
+
+    /// <summary>When the latest version was published. Null while a draft.</summary>
+    public DateTimeOffset? LastVersionAt { get; set; }
+
+    public DateTimeOffset? DeletedAt { get; set; }
+
     // ----- Navigation properties -----
 
-    public ICollection<AbilityLike> Likes { get; set; } = new List<AbilityLike>();
+    public ICollection<PostingVersion> Versions { get; set; } = new List<PostingVersion>();
+    public ICollection<PostingLike> Likes { get; set; } = new List<PostingLike>();
+    public ICollection<PostingDownload> Downloads { get; set; } = new List<PostingDownload>();
+    public ICollection<PostingCollaborator> Collaborators { get; set; } = new List<PostingCollaborator>();
+    public ICollection<PostingCredit> Credits { get; set; } = new List<PostingCredit>();
+
+    /// <summary>Search tags. Only ability postings have them; they become the ability's tags when downloaded.</summary>
+    public ICollection<PostingTag> Tags { get; set; } = new List<PostingTag>();
 }
 
 /// <summary>
-/// A community listing for a package. Same shape and reasoning as
-/// <see cref="AbilityPosting"/> - see its remarks for the full
-/// explanation of the publish-as-copy pattern.
+/// One version of a <see cref="Posting"/>: an immutable JSON snapshot of the
+/// item at the time it was published. A version with no
+/// <see cref="PublishedAt"/> is the posting's pending draft (at most one per
+/// posting), waiting for its publisher to publish it once every collaborator
+/// has accepted. Published versions can't be deleted. When the posting is
+/// deleted, <see cref="Content"/> is cleared.
 /// </summary>
-public class PackagePosting
+public class PostingVersion
 {
     public Guid Id { get; set; }
 
-    public Guid? PublisherId { get; set; }
-    public User? Publisher { get; set; }
+    public Guid PostingId { get; set; }
+    public Posting Posting { get; set; } = null!;
 
-    /// <summary>The frozen, ownerless Package this posting makes public.</summary>
-    public Guid PostedPackageId { get; set; }
-    public Package PostedPackage { get; set; } = null!;
+    /// <summary>1, 2, 3... per posting.</summary>
+    public int VersionNumber { get; set; }
 
-    public PostingStatus Status { get; set; }
+    /// <summary>The item's name in this version.</summary>
+    public required string Name { get; set; }
+
+    public string? ReleaseNotes { get; set; }
+
+    /// <summary>The snapshot (jsonb). Null once the posting is deleted.</summary>
+    public string? Content { get; set; }
+
+    /// <summary>Character postings only: the package posting this character was built with.</summary>
+    public Guid? RequiredPackagePostingId { get; set; }
+    public Posting? RequiredPackagePosting { get; set; }
+
+    /// <summary>Set exactly when <see cref="RequiredPackagePostingId"/> is.</summary>
+    public PackageRequirement? PackageRequirement { get; set; }
+
+    /// <summary>
+    /// The postings the snapshotted content came from (the origins on the item
+    /// and everything in it). Turned into lineage and credits when this
+    /// version is published.
+    /// </summary>
+    public List<Guid> OriginPostingIds { get; set; } = new();
 
     public DateTimeOffset CreatedAt { get; set; }
 
-    // ----- Navigation properties -----
+    /// <summary>Null while this is the posting's pending draft.</summary>
+    public DateTimeOffset? PublishedAt { get; set; }
+}
 
-    public ICollection<PackageLike> Likes { get; set; } = new List<PackageLike>();
+/// <summary>A user's like of a posting. One per (user, posting); the row's existence is the like.</summary>
+public class PostingLike
+{
+    public Guid Id { get; set; }
+
+    public Guid UserId { get; set; }
+    public User User { get; set; } = null!;
+
+    public Guid PostingId { get; set; }
+    public Posting Posting { get; set; } = null!;
+
+    public DateTimeOffset CreatedAt { get; set; }
 }
 
 /// <summary>
-/// A community listing for a character. Same shape and reasoning as
-/// <see cref="AbilityPosting"/> - see its remarks for the full
-/// explanation of the publish-as-copy pattern. Expected to be used less
-/// often than ability/package postings, but supported for the same
-/// reason (e.g. someone builds a character that plays like a known
-/// fictional character, and others want to copy it).
+/// That a user has downloaded a posting (any version, any number of times):
+/// one row per (user, posting), from the first download. Kept with a null
+/// user when the account is deleted, so download counts stay true.
 /// </summary>
-public class CharacterPosting
+public class PostingDownload
 {
     public Guid Id { get; set; }
 
-    public Guid? PublisherId { get; set; }
-    public User? Publisher { get; set; }
+    /// <summary>Null once the downloader's account is deleted.</summary>
+    public Guid? UserId { get; set; }
+    public User? User { get; set; }
 
-    /// <summary>The frozen, ownerless Character this posting makes public.</summary>
-    public Guid PostedCharacterId { get; set; }
-    public Character PostedCharacter { get; set; } = null!;
+    public Guid PostingId { get; set; }
+    public Posting Posting { get; set; } = null!;
 
-    public PostingStatus Status { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+/// <summary>
+/// A user invited to be credited as a collaborator on a posting. A draft (a
+/// never-published posting, or a pending version) can only be published once
+/// every collaborator has accepted; declined ones must be removed first.
+/// Collaborators can't change the posting: they can only accept, decline, or
+/// remove themselves.
+/// </summary>
+public class PostingCollaborator
+{
+    public Guid Id { get; set; }
+
+    public Guid PostingId { get; set; }
+    public Posting Posting { get; set; } = null!;
+
+    public Guid UserId { get; set; }
+    public User User { get; set; } = null!;
+
+    public CollaboratorStatus Status { get; set; }
+
+    public DateTimeOffset InvitedAt { get; set; }
+
+    public DateTimeOffset? RespondedAt { get; set; }
+}
+
+/// <summary>
+/// One person credited on a posting: "<see cref="CreditedUserId"/> was the
+/// <see cref="Role"/> of <see cref="ViaPostingId"/>". A posting's own
+/// publisher and collaborators have ViaPostingId == PostingId; everyone else
+/// came in through an ancestor posting.
+///
+/// Credits are worked out when a version is published (the posting's own
+/// people, plus every credit of every parent posting, whose credits already
+/// include their own ancestors), so the full list is one query and nothing
+/// that happens upstream later can shrink it. They only grow: a new version
+/// can add ancestors but never removes earlier credits.
+///
+/// <see cref="CreditedUserId"/> and <see cref="ViaPostingId"/> are plain
+/// columns with no foreign keys, so deletions never touch them. A credited
+/// user who no longer exists is shown as a deleted user (user ids are never
+/// reused, so distinct ids count distinct deleted users).
+/// </summary>
+public class PostingCredit
+{
+    public Guid Id { get; set; }
+
+    public Guid PostingId { get; set; }
+    public Posting Posting { get; set; } = null!;
+
+    /// <summary>Not a foreign key - see class remarks.</summary>
+    public Guid CreditedUserId { get; set; }
+
+    public CreditRole Role { get; set; }
+
+    /// <summary>The posting where this user was publisher/collaborator. Not a foreign key.</summary>
+    public Guid ViaPostingId { get; set; }
+}
+
+/// <summary>
+/// "<see cref="ChildPostingId"/> was built from content downloaded from
+/// <see cref="ParentPostingId"/>." Written when a version is published,
+/// from the origins recorded on the published item and everything in it.
+/// Plain columns with no foreign keys, never touched by deletes.
+/// </summary>
+public class PostingLineage
+{
+    public Guid Id { get; set; }
+
+    public Guid ChildPostingId { get; set; }
+
+    public Guid ParentPostingId { get; set; }
+}
+
+/// <summary>A tag on an ability posting.</summary>
+public class PostingTag
+{
+    public Guid PostingId { get; set; }
+    public Posting Posting { get; set; } = null!;
+
+    public Guid TagId { get; set; }
+    public Tag Tag { get; set; } = null!;
+}
+
+/// <summary>
+/// Something a user should know about, such as a collaboration invite. The
+/// type plus the optional posting and actor say what it's about; the
+/// frontend writes the text.
+/// </summary>
+public class Notification
+{
+    public Guid Id { get; set; }
+
+    public Guid UserId { get; set; }
+    public User User { get; set; } = null!;
+
+    public NotificationType Type { get; set; }
+
+    public Guid? PostingId { get; set; }
+    public Posting? Posting { get; set; }
+
+    /// <summary>The user who caused it. Null if their account has been deleted.</summary>
+    public Guid? ActorId { get; set; }
+    public User? Actor { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
 
-    // ----- Navigation properties -----
-
-    public ICollection<CharacterLike> Likes { get; set; } = new List<CharacterLike>();
+    public DateTimeOffset? ReadAt { get; set; }
 }

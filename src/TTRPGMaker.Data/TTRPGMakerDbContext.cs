@@ -17,18 +17,12 @@ public class TTRPGMakerDbContext : DbContext
     public DbSet<User> Users => Set<User>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<Package> Packages => Set<Package>();
-    public DbSet<PackageLineage> PackageLineages => Set<PackageLineage>();
-    public DbSet<PackagePosting> PackagePostings => Set<PackagePosting>();
-    public DbSet<PackageLike> PackageLikes => Set<PackageLike>();
 
     public DbSet<AbilityDefinition> AbilityDefinitions => Set<AbilityDefinition>();
     public DbSet<AttributeDefinition> AttributeDefinitions => Set<AttributeDefinition>();
     public DbSet<EnumOption> EnumOptions => Set<EnumOption>();
     public DbSet<Tag> Tags => Set<Tag>();
     public DbSet<AbilityDefinitionTag> AbilityDefinitionTags => Set<AbilityDefinitionTag>();
-    public DbSet<AbilityLineage> AbilityLineages => Set<AbilityLineage>();
-    public DbSet<AbilityPosting> AbilityPostings => Set<AbilityPosting>();
-    public DbSet<AbilityLike> AbilityLikes => Set<AbilityLike>();
 
     public DbSet<DefaultCharacter> DefaultCharacters => Set<DefaultCharacter>();
     public DbSet<DefaultCharacterCategory> DefaultCharacterCategories => Set<DefaultCharacterCategory>();
@@ -37,14 +31,21 @@ public class TTRPGMakerDbContext : DbContext
     public DbSet<Character> Characters => Set<Character>();
     public DbSet<CharacterCategory> CharacterCategories => Set<CharacterCategory>();
     public DbSet<CharacterShare> CharacterShares => Set<CharacterShare>();
-    public DbSet<CharacterLineage> CharacterLineages => Set<CharacterLineage>();
-    public DbSet<CharacterPosting> CharacterPostings => Set<CharacterPosting>();
-    public DbSet<CharacterLike> CharacterLikes => Set<CharacterLike>();
 
     public DbSet<AbilityInstance> AbilityInstances => Set<AbilityInstance>();
     public DbSet<AttributeInstance> AttributeInstances => Set<AttributeInstance>();
     public DbSet<EnumInstanceOption> EnumInstanceOptions => Set<EnumInstanceOption>();
     public DbSet<AttributeDependency> AttributeDependencies => Set<AttributeDependency>();
+
+    public DbSet<Posting> Postings => Set<Posting>();
+    public DbSet<PostingVersion> PostingVersions => Set<PostingVersion>();
+    public DbSet<PostingLike> PostingLikes => Set<PostingLike>();
+    public DbSet<PostingDownload> PostingDownloads => Set<PostingDownload>();
+    public DbSet<PostingCollaborator> PostingCollaborators => Set<PostingCollaborator>();
+    public DbSet<PostingCredit> PostingCredits => Set<PostingCredit>();
+    public DbSet<PostingLineage> PostingLineages => Set<PostingLineage>();
+    public DbSet<PostingTag> PostingTags => Set<PostingTag>();
+    public DbSet<Notification> Notifications => Set<Notification>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

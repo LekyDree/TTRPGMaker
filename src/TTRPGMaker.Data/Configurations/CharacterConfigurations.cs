@@ -16,10 +16,6 @@ public class CharacterConfiguration : IEntityTypeConfiguration<Character>
         builder.Property(c => c.CreatedAt).HasDefaultValueSql("now()");
         builder.Property(c => c.UpdatedAt).HasDefaultValueSql("now()");
 
-        // OwnerId is nullable: null means this is a frozen, ownerless copy
-        // referenced only by a CharacterPosting. For rows that DO have an
-        // owner, deleting that user cascades - these are private working
-        // copies, not the published article.
         builder.HasOne(c => c.Owner)
             .WithMany(u => u.Characters)
             .HasForeignKey(c => c.OwnerId)
@@ -42,6 +38,15 @@ public class CharacterConfiguration : IEntityTypeConfiguration<Character>
         builder.HasOne(c => c.DefaultCharacter)
             .WithMany()
             .HasForeignKey(c => c.DefaultCharacterId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        // Where this came from on the community page. A posting is never
+        // hard-deleted once published (deleting one leaves a tombstone), so
+        // SetNull only matters for a discarded draft, which nothing can have
+        // downloaded anyway.
+        builder.HasOne(c => c.OriginPosting)
+            .WithMany()
+            .HasForeignKey(c => c.OriginPostingId)
             .OnDelete(DeleteBehavior.SetNull);
     }
 }
@@ -87,21 +92,5 @@ public class CharacterShareConfiguration : IEntityTypeConfiguration<CharacterSha
             .WithMany(u => u.CharacterShares)
             .HasForeignKey(s => s.UserId)
             .OnDelete(DeleteBehavior.Cascade);
-    }
-}
-
-/// <summary>
-/// See <see cref="AbilityLineageConfiguration"/> remarks - same reasoning,
-/// no FK constraint on ChildId/ParentId.
-/// </summary>
-public class CharacterLineageConfiguration : IEntityTypeConfiguration<CharacterLineage>
-{
-    public void Configure(EntityTypeBuilder<CharacterLineage> builder)
-    {
-        builder.HasKey(l => l.Id);
-        builder.Property(l => l.Id).HasDefaultValueSql("gen_random_uuid()");
-
-        builder.HasIndex(l => l.ChildId);
-        builder.HasIndex(l => l.ParentId);
     }
 }

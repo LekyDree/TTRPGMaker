@@ -121,6 +121,7 @@ public static class CharacterQueries
     public static AbilityInstance Snapshot(AbilityDefinition source, string name, int displayOrder) => new()
     {
         SourceId = source.Id,
+        OriginPostingId = source.OriginPostingId,
         Name = name,
         Description = source.Description,
         DisplayOrder = displayOrder,
