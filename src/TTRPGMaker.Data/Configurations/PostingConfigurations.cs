@@ -17,6 +17,12 @@ public class PostingConfiguration : IEntityTypeConfiguration<Posting>
         // Copied from the item, so the same limit as ability/package/character names.
         builder.Property(p => p.Name).IsRequired().HasMaxLength(100);
         builder.Property(p => p.Description).HasMaxLength(2000);
+        builder.Property(p => p.RemovalNote).HasMaxLength(2000);
+
+        builder.HasOne(p => p.RemovedBySuspension)
+            .WithMany()
+            .HasForeignKey(p => p.RemovedBySuspensionId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         builder.Property(p => p.CreatedAt).HasDefaultValueSql("now()");
 
@@ -241,6 +247,18 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
             .HasForeignKey(n => n.ReplyId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.Property(n => n.Note).HasMaxLength(2000);
+
+        builder.HasOne(n => n.Suspension)
+            .WithMany()
+            .HasForeignKey(n => n.SuspensionId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(n => n.Appeal)
+            .WithMany()
+            .HasForeignKey(n => n.AppealId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         builder.ToTable(t => t.HasCheckConstraint("CK_Notifications_Count", "\"Count\" >= 1"));
     }
 }
@@ -252,6 +270,12 @@ public class CommentConfiguration : IEntityTypeConfiguration<Comment>
         builder.HasKey(c => c.Id);
         builder.Property(c => c.Id).HasDefaultValueSql("gen_random_uuid()");
         builder.Property(c => c.Body).HasMaxLength(5000);
+        builder.Property(c => c.RemovalNote).HasMaxLength(2000);
+
+        builder.HasOne(c => c.RemovedBySuspension)
+            .WithMany()
+            .HasForeignKey(c => c.RemovedBySuspensionId)
+            .OnDelete(DeleteBehavior.SetNull);
         builder.Property(c => c.CreatedAt).HasDefaultValueSql("now()");
 
         // Each level of a thread is listed (and sorted) on its own.

@@ -16,7 +16,7 @@ public static class PostingPublishing
 
     /// <summary>The users named as collaborators (unique, existing, not the publisher), or an error message.</summary>
     public static async Task<(List<User> Users, string? Error)> FindCollaborators(
-        TTRPGMakerDbContext db, Guid publisherId, List<string>? usernames)
+        TTRPGMakerDbContext db, Guid publisherId, List<string>? usernames, DateTimeOffset now, Guid? postingId = null)
     {
         if (usernames is null || usernames.Count == 0)
         {
@@ -44,6 +44,18 @@ public static class PostingPublishing
         if (users.Any(u => u.Id == publisherId))
         {
             return (new List<User>(), "You can't add yourself as a collaborator.");
+        }
+
+        // Suspended users can't be added as new collaborators (ones already on the posting stay).
+        var ids = users.Select(u => u.Id).ToList();
+        var suspended = await db.Suspensions
+            .Where(s => ids.Contains(s.UserId) && s.LiftedAt == null && (s.EndsAt == null || s.EndsAt > now)
+                && !(postingId != null && db.PostingCollaborators.Any(c => c.PostingId == postingId && c.UserId == s.UserId)))
+            .Select(s => s.User.Username)
+            .FirstOrDefaultAsync();
+        if (suspended is not null)
+        {
+            return (new List<User>(), $"'{suspended}' is suspended and can't be added as a collaborator.");
         }
 
         return (users, null);

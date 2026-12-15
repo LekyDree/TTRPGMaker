@@ -46,13 +46,15 @@ public class NotificationsController : ControllerBase
             .Take(MaxNotifications)
             .Select(n => new
             {
-                n.Id, n.Type, n.PostingId, PostingName = n.Posting == null ? null : n.Posting.Name, n.CommentId, n.ReplyId,
+                n.Id, n.Type, n.PostingId, PostingName = n.Posting == null || (n.Posting.Status == PostingStatus.Removed && n.Posting.PublisherId != n.UserId) ? null : n.Posting.Name, n.CommentId, n.ReplyId,
                 ActorId = (Guid?)n.Actor!.Id, ActorName = n.Actor!.Username, n.Count, n.CreatedAt, n.ReadAt,
+                n.Note, n.SuspensionId, n.AppealId,
             })
             .ToListAsync();
 
         return rows.Select(r => new NotificationResponse(r.Id, r.Type, r.PostingId, r.PostingName, r.CommentId, r.ReplyId,
-            r.ActorId is { } a ? new UserRef(a, r.ActorName) : null, r.Count, r.CreatedAt, r.ReadAt)).ToList();
+            r.ActorId is { } a ? new UserRef(a, r.ActorName) : null, r.Count, r.CreatedAt, r.ReadAt,
+            r.Note, r.SuspensionId, r.AppealId)).ToList();
     }
 
     [HttpGet("unread-count")]

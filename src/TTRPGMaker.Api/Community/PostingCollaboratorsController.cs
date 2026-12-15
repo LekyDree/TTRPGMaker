@@ -18,10 +18,12 @@ namespace TTRPGMaker.Api.Community;
 public class PostingCollaboratorsController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly TimeProvider _clock;
 
-    public PostingCollaboratorsController(TTRPGMakerDbContext db)
+    public PostingCollaboratorsController(TTRPGMakerDbContext db, TimeProvider clock)
     {
         _db = db;
+        _clock = clock;
     }
 
     /// <summary>Accepted collaborators (everyone, in every state, for the publisher and collaborators).</summary>
@@ -55,6 +57,16 @@ public class PostingCollaboratorsController : ControllerBase
             return NotFound();
         }
 
+        if (posting.Status == PostingStatus.Removed)
+        {
+            return Conflict(new ConflictResponse("PostingRemoved", "Moderators removed this posting, so it can't be changed."));
+        }
+
+        if (await Moderation.Suspensions.Check(_db, userId, _clock) is { } suspended)
+        {
+            return suspended;
+        }
+
         if (!await _db.PostingVersions.AnyAsync(v => v.PostingId == id && v.PublishedAt == null))
         {
             return Conflict(new ConflictResponse("NothingToPublish",
@@ -62,7 +74,7 @@ public class PostingCollaboratorsController : ControllerBase
         }
 
         var (users, error) = await PostingPublishing.FindCollaborators(_db, userId,
-            request.Username is null ? null : new List<string> { request.Username });
+            request.Username is null ? null : new List<string> { request.Username }, _clock.GetUtcNow(), id);
         if (error is not null || users.Count == 0)
         {
             return BadRequest(error ?? "A username is required.");
@@ -222,11 +234,12 @@ public class PostingCollaboratorsController : ControllerBase
             .OrderByDescending(c => c.InvitedAt).ThenBy(c => c.Id)
             .Select(c => new
             {
-                c.PostingId, c.Posting.Kind, c.Posting.Name, c.Status, c.InvitedAt,
+                c.PostingId, c.Posting.Kind, c.Posting.Name, PostingStatus = c.Posting.Status, c.Status, c.InvitedAt,
                 PublisherId = (Guid?)c.Posting.Publisher!.Id, PublisherName = c.Posting.Publisher!.Username,
             })
             .ToListAsync();
-        return rows.Select(r => new CollaborationInvite(r.PostingId, r.Kind, r.Name,
+        return rows.Select(r => new CollaborationInvite(r.PostingId, r.Kind,
+            PostingQueries.NameFor(r.PostingStatus, r.PublisherId, r.Name, userId),
             r.PublisherId is { } pid ? new UserRef(pid, r.PublisherName) : null, r.Status, r.InvitedAt)).ToList();
     }
 }

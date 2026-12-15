@@ -21,6 +21,53 @@ public class UsersController : ControllerBase
     }
 
     /// <summary>
+    /// Changes your username: { "username": "..." }. Same rules as registering
+    /// (case-sensitive, unique). Anyone can, at any time, including after an
+    /// admin reset it. 409 if it's taken.
+    /// </summary>
+    [HttpPut("username")]
+    public async Task<ActionResult<TTRPGMaker.Api.Community.UserRef>> ChangeUsername(TTRPGMaker.Api.Moderation.ChangeUsernameRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Username))
+        {
+            return BadRequest("Username is required.");
+        }
+
+        var error = FieldValidation.CheckText<User>(_db, nameof(Domain.User.Username), request.Username, "Username");
+        if (error is not null)
+        {
+            return BadRequest(error);
+        }
+
+        var userId = User.RequireUserId();
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId);
+        if (user is null)
+        {
+            return NotFound();
+        }
+
+        if (user.Username != request.Username)
+        {
+            if (await _db.Users.AnyAsync(u => u.Username == request.Username))
+            {
+                return Conflict("That username is already taken.");
+            }
+
+            user.Username = request.Username;
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+            {
+                return Conflict("That username is already taken.");
+            }
+        }
+
+        return new TTRPGMaker.Api.Community.UserRef(user.Id, user.Username);
+    }
+
+    /// <summary>
     /// Permanently deletes the account and everything it owns: characters,
     /// packages (with their abilities and default characters), library
     /// abilities, refresh tokens, likes, shares, notifications and unpublished

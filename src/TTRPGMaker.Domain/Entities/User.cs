@@ -22,6 +22,9 @@ public class User
 
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>Moderators. Granted only from the command line (dotnet run -- admin grant NAME), never through the API.</summary>
+    public bool IsAdmin { get; set; }
+
     /// <summary>Activity on postings you published.</summary>
     public NotificationFrequency PostNotifications { get; set; } = NotificationFrequency.Sometimes;
 

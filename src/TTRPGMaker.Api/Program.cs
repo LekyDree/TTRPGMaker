@@ -35,6 +35,9 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<TTRPGMaker.Api.Community.ActivityNotifier>();
 builder.Services.AddHostedService<TTRPGMaker.Api.Community.NotificationSweeper>();
 
+// Reports, removals, appeals and suspensions.
+builder.Services.AddScoped<TTRPGMaker.Api.Moderation.ModerationService>();
+
 // JWT bearer auth for the access token. The signing key here comes from
 // appsettings.Development.json for local dev (already gitignored, same
 // as the DB connection string) - in a real deployment this needs to come
@@ -80,6 +83,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
+
+// "dotnet run -- admin grant|revoke USERNAME" / "admin list": change admins and exit.
+if (await TTRPGMaker.Api.Moderation.AdminCommand.TryRun(app, args))
+{
+    return;
+}
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())

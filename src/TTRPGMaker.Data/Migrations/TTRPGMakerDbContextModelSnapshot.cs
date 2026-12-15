@@ -135,6 +135,72 @@ namespace TTRPGMaker.Data.Migrations
                     b.ToTable("AbilityInstances");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.Appeal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid?>("CommentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset?>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DecidedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DecisionNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid?>("PostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid?>("SuspensionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CommentId");
+
+                    b.HasIndex("DecidedById");
+
+                    b.HasIndex("PostingId");
+
+                    b.HasIndex("SuspensionId")
+                        .IsUnique()
+                        .HasFilter("\"SuspensionId\" IS NOT NULL");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("Status", "CreatedAt");
+
+                    b.ToTable("Appeals", t =>
+                        {
+                            t.HasCheckConstraint("CK_Appeals_Subject", "(\"SuspensionId\" IS NULL) <> (\"PostingId\" IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.AttributeDefinition", b =>
                 {
                     b.Property<Guid>("Id")
@@ -394,6 +460,16 @@ namespace TTRPGMaker.Data.Migrations
                     b.Property<Guid>("PostingId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("RemovalNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RemovedBySuspensionId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("ReplyCount")
                         .HasColumnType("integer");
 
@@ -402,6 +478,8 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasIndex("AuthorId");
 
                     b.HasIndex("ParentId");
+
+                    b.HasIndex("RemovedBySuspensionId");
 
                     b.HasIndex("PostingId", "ParentId", "CreatedAt");
 
@@ -582,6 +660,66 @@ namespace TTRPGMaker.Data.Migrations
                     b.ToTable("EnumOptions");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.ModerationAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid?>("AdminId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AppealId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CommentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid?>("PostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SuspensionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AdminId");
+
+                    b.HasIndex("AppealId");
+
+                    b.HasIndex("CommentId");
+
+                    b.HasIndex("PostingId");
+
+                    b.HasIndex("SuspensionId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("ModerationActions");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.Notification", b =>
                 {
                     b.Property<Guid>("Id")
@@ -590,6 +728,9 @@ namespace TTRPGMaker.Data.Migrations
                         .HasDefaultValueSql("gen_random_uuid()");
 
                     b.Property<Guid?>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AppealId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("CommentId")
@@ -603,6 +744,10 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<string>("Note")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
                     b.Property<Guid?>("PostingId")
                         .HasColumnType("uuid");
 
@@ -610,6 +755,9 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("ReplyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SuspensionId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Type")
@@ -624,11 +772,15 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasIndex("ActorId");
 
+                    b.HasIndex("AppealId");
+
                     b.HasIndex("CommentId");
 
                     b.HasIndex("PostingId");
 
                     b.HasIndex("ReplyId");
+
+                    b.HasIndex("SuspensionId");
 
                     b.HasIndex("UserId", "CreatedAt");
 
@@ -775,6 +927,16 @@ namespace TTRPGMaker.Data.Migrations
                     b.Property<Guid?>("PublisherId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("RemovalNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RemovedBySuspensionId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -783,6 +945,8 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("PublisherId");
+
+                    b.HasIndex("RemovedBySuspensionId");
 
                     b.HasIndex("Kind", "Status", "DownloadCount");
 
@@ -1064,6 +1228,137 @@ namespace TTRPGMaker.Data.Migrations
                     b.ToTable("RefreshTokens");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.Report", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("CommentBody")
+                        .HasMaxLength(5000)
+                        .HasColumnType("character varying(5000)");
+
+                    b.Property<Guid?>("CommentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid>("PostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid?>("ReportedUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ReportedUsername")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid?>("ReporterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ResolvedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int?>("VersionNumber")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CommentId");
+
+                    b.HasIndex("PostingId");
+
+                    b.HasIndex("ReportedUserId");
+
+                    b.HasIndex("ResolvedById");
+
+                    b.HasIndex("ReporterId", "CommentId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Reports_ReporterId_CommentId_Comment")
+                        .HasFilter("\"CommentId\" IS NOT NULL");
+
+                    b.HasIndex("ReporterId", "PostingId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Reports_ReporterId_PostingId_Posting")
+                        .HasFilter("\"CommentId\" IS NULL");
+
+                    b.HasIndex("Status", "CreatedAt");
+
+                    b.ToTable("Reports");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.Suspension", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("CreatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("EndsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("LiftNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("LiftedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("LiftedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedById");
+
+                    b.HasIndex("LiftedById");
+
+                    b.HasIndex("UserId", "LiftedAt");
+
+                    b.ToTable("Suspensions");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.Tag", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1112,6 +1407,9 @@ namespace TTRPGMaker.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
+
+                    b.Property<bool>("IsAdmin")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("PasswordHash")
                         .IsRequired()
@@ -1215,6 +1513,38 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("OriginPosting");
 
                     b.Navigation("Source");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.Appeal", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.User", "DecidedBy")
+                        .WithMany()
+                        .HasForeignKey("DecidedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.Posting", "Posting")
+                        .WithMany()
+                        .HasForeignKey("PostingId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("TTRPGMaker.Domain.Suspension", "Suspension")
+                        .WithMany()
+                        .HasForeignKey("SuspensionId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("DecidedBy");
+
+                    b.Navigation("Posting");
+
+                    b.Navigation("Suspension");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AttributeDefinition", b =>
@@ -1338,11 +1668,18 @@ namespace TTRPGMaker.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("TTRPGMaker.Domain.Suspension", "RemovedBySuspension")
+                        .WithMany()
+                        .HasForeignKey("RemovedBySuspensionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Author");
 
                     b.Navigation("Parent");
 
                     b.Navigation("Posting");
+
+                    b.Navigation("RemovedBySuspension");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.CommentLike", b =>
@@ -1434,12 +1771,55 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("Attribute");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.ModerationAction", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.User", "Admin")
+                        .WithMany()
+                        .HasForeignKey("AdminId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.Appeal", "Appeal")
+                        .WithMany()
+                        .HasForeignKey("AppealId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.Posting", "Posting")
+                        .WithMany()
+                        .HasForeignKey("PostingId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("TTRPGMaker.Domain.Suspension", "Suspension")
+                        .WithMany()
+                        .HasForeignKey("SuspensionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Admin");
+
+                    b.Navigation("Appeal");
+
+                    b.Navigation("Posting");
+
+                    b.Navigation("Suspension");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.Notification", b =>
                 {
                     b.HasOne("TTRPGMaker.Domain.User", "Actor")
                         .WithMany()
                         .HasForeignKey("ActorId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.Appeal", "Appeal")
+                        .WithMany()
+                        .HasForeignKey("AppealId")
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.HasOne("TTRPGMaker.Domain.Comment", "Comment")
                         .WithMany()
@@ -1456,6 +1836,11 @@ namespace TTRPGMaker.Data.Migrations
                         .HasForeignKey("ReplyId")
                         .OnDelete(DeleteBehavior.Cascade);
 
+                    b.HasOne("TTRPGMaker.Domain.Suspension", "Suspension")
+                        .WithMany()
+                        .HasForeignKey("SuspensionId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
                     b.HasOne("TTRPGMaker.Domain.User", "User")
                         .WithMany("Notifications")
                         .HasForeignKey("UserId")
@@ -1464,11 +1849,15 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.Navigation("Actor");
 
+                    b.Navigation("Appeal");
+
                     b.Navigation("Comment");
 
                     b.Navigation("Posting");
 
                     b.Navigation("Reply");
+
+                    b.Navigation("Suspension");
 
                     b.Navigation("User");
                 });
@@ -1524,7 +1913,14 @@ namespace TTRPGMaker.Data.Migrations
                         .HasForeignKey("PublisherId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("TTRPGMaker.Domain.Suspension", "RemovedBySuspension")
+                        .WithMany()
+                        .HasForeignKey("RemovedBySuspensionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Publisher");
+
+                    b.Navigation("RemovedBySuspension");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.PostingCollaborator", b =>
@@ -1638,6 +2034,63 @@ namespace TTRPGMaker.Data.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.Report", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.Posting", "Posting")
+                        .WithMany()
+                        .HasForeignKey("PostingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "ReportedUser")
+                        .WithMany()
+                        .HasForeignKey("ReportedUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.User", "Reporter")
+                        .WithMany()
+                        .HasForeignKey("ReporterId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.User", "ResolvedBy")
+                        .WithMany()
+                        .HasForeignKey("ResolvedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Posting");
+
+                    b.Navigation("ReportedUser");
+
+                    b.Navigation("Reporter");
+
+                    b.Navigation("ResolvedBy");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.Suspension", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.User", "CreatedBy")
+                        .WithMany()
+                        .HasForeignKey("CreatedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.User", "LiftedBy")
+                        .WithMany()
+                        .HasForeignKey("LiftedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CreatedBy");
+
+                    b.Navigation("LiftedBy");
 
                     b.Navigation("User");
                 });

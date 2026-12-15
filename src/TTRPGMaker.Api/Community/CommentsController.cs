@@ -133,6 +133,11 @@ public class CommentsController : ControllerBase
             return NotFound();
         }
 
+        if (await Moderation.Suspensions.Check(_db, userId, _clock) is { } suspended)
+        {
+            return suspended;
+        }
+
         var comment = new Comment { PostingId = postingId, ParentId = parentId, AuthorId = userId, Body = text };
 
         await using (var transaction = await _db.Database.BeginTransactionAsync())
@@ -162,6 +167,11 @@ public class CommentsController : ControllerBase
                     return Conflict(new ConflictResponse("CommentDeleted", "That comment was deleted, so it can't be replied to."));
                 }
 
+                if (parentRow.RemovedAt is not null)
+                {
+                    return RemovedProblem();
+                }
+
                 await _db.Comments.Where(c => c.Id == parent)
                     .ExecuteUpdateAsync(s => s.SetProperty(c => c.ReplyCount, c => c.ReplyCount + 1));
             }
@@ -185,7 +195,7 @@ public class CommentsController : ControllerBase
         return CreatedAtAction(nameof(Get), new { id = comment.Id }, await Load(comment.Id, userId));
     }
 
-    /// <summary>Edits your comment: { "body": "..." }. Sets editedAt.</summary>
+    /// <summary>Edits your comment: { "body": "..." }. Sets editedAt. 409 CommentRemoved if moderators removed it.</summary>
     [HttpPut("api/comments/{id:guid}")]
     public async Task<ActionResult<CommentResponse>> Edit(Guid id, CommentBodyRequest request)
     {
@@ -196,9 +206,25 @@ public class CommentsController : ControllerBase
             return BadRequest(error);
         }
 
+        var mine = Readable().Where(c => c.Id == id && c.AuthorId == userId && c.DeletedAt == null);
+        var removedAt = await mine.Select(c => new { c.RemovedAt }).FirstOrDefaultAsync();
+        if (removedAt is null)
+        {
+            return NotFound();
+        }
+
+        if (removedAt.RemovedAt is not null)
+        {
+            return RemovedProblem();
+        }
+
+        if (await Moderation.Suspensions.Check(_db, userId, _clock) is { } suspended)
+        {
+            return suspended;
+        }
+
         var now = _clock.GetUtcNow();
-        var changed = await Readable()
-            .Where(c => c.Id == id && c.AuthorId == userId && c.DeletedAt == null)
+        var changed = await mine.Where(c => c.RemovedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.Body, text).SetProperty(c => c.EditedAt, now));
         return changed == 0 ? NotFound() : (await Load(id, userId))!;
     }
@@ -206,7 +232,8 @@ public class CommentsController : ControllerBase
     /// <summary>
     /// Deletes your comment. With replies it stays as a "[deleted]"
     /// placeholder (no author, body or likes); without, it's removed, along
-    /// with any placeholders above it that are left with no replies.
+    /// with any placeholders above it that are left with no replies. A comment
+    /// moderators removed can be deleted too (closing any appeal of it).
     /// </summary>
     [HttpDelete("api/comments/{id:guid}")]
     public async Task<IActionResult> Delete(Guid id)
@@ -230,6 +257,16 @@ public class CommentsController : ControllerBase
             return NotFound();
         }
 
+        // A removed comment was already taken off the count, and its appeal is moot.
+        var counted = comment.RemovedAt is null;
+        if (!counted)
+        {
+            var at = _clock.GetUtcNow();
+            await _db.Appeals.Where(a => a.CommentId == id && a.Status == AppealStatus.Pending).ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.Status, AppealStatus.Withdrawn)
+                .SetProperty(a => a.DecidedAt, at));
+        }
+
         if (comment.ReplyCount > 0)
         {
             await _db.CommentLikes.Where(l => l.CommentId == id).ExecuteDeleteAsync();
@@ -239,7 +276,10 @@ public class CommentsController : ControllerBase
                 .SetProperty(c => c.Body, (string?)null)
                 .SetProperty(c => c.AuthorId, (Guid?)null)
                 .SetProperty(c => c.LikeCount, 0)
-                .SetProperty(c => c.DeletedAt, now));
+                .SetProperty(c => c.DeletedAt, now)
+                .SetProperty(c => c.RemovedAt, (DateTimeOffset?)null)
+                .SetProperty(c => c.RemovalNote, (string?)null)
+                .SetProperty(c => c.RemovedBySuspensionId, (Guid?)null));
         }
         else
         {
@@ -268,8 +308,12 @@ public class CommentsController : ControllerBase
             }
         }
 
-        await _db.Postings.Where(p => p.Id == postingId)
-            .ExecuteUpdateAsync(s => s.SetProperty(p => p.CommentCount, p => p.CommentCount - 1));
+        if (counted)
+        {
+            await _db.Postings.Where(p => p.Id == postingId)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.CommentCount, p => p.CommentCount - 1));
+        }
+
         await transaction.CommitAsync();
         return NoContent();
     }
@@ -298,6 +342,11 @@ public class CommentsController : ControllerBase
             if (comment.DeletedAt is not null)
             {
                 return Conflict(new ConflictResponse("CommentDeleted", "That comment was deleted."));
+            }
+
+            if (comment.RemovedAt is not null)
+            {
+                return RemovedProblem();
             }
 
             added = await _db.Database.ExecuteSqlInterpolatedAsync(
@@ -359,6 +408,9 @@ public class CommentsController : ControllerBase
                 ? new ConflictObjectResult(new ConflictResponse("CommentsDisabled", "The publisher has turned comments off for this posting."))
                 : null;
 
+    private ConflictObjectResult RemovedProblem() =>
+        Conflict(new ConflictResponse("CommentRemoved", "Moderators removed that comment."));
+
     private (string? Text, string? Error) CheckBody(string body)
     {
         var text = body.Trim();
@@ -394,17 +446,24 @@ public class CommentsController : ControllerBase
             .Select(c => new
             {
                 c.Id, c.PostingId, c.ParentId, c.AuthorId, AuthorName = c.Author!.Username, c.Body,
-                c.LikeCount, c.ReplyCount, c.CreatedAt, c.EditedAt, c.DeletedAt,
+                c.LikeCount, c.ReplyCount, c.CreatedAt, c.EditedAt, c.DeletedAt, c.RemovedAt, c.RemovalNote,
                 Liked = userId != null && _db.CommentLikes.Any(l => l.CommentId == c.Id && l.UserId == userId),
             })
             .AsNoTracking()
             .ToListAsync();
 
-        var items = rows.Select(r => new CommentResponse(
-            r.Id, r.PostingId, r.ParentId,
-            r.AuthorId is { } a ? new UserRef(a, r.AuthorName) : null,
-            r.DeletedAt is not null, r.Body, r.LikeCount, r.ReplyCount, r.CreatedAt, r.EditedAt,
-            userId is null ? null : r.Liked)).ToList();
+        var items = rows.Select(r =>
+        {
+            // A removed comment is "[removed by moderators]" to everyone but its author.
+            var removed = r.RemovedAt is not null;
+            var shown = !removed || (userId is not null && r.AuthorId == userId);
+            return new CommentResponse(
+                r.Id, r.PostingId, r.ParentId,
+                shown && r.AuthorId is { } a ? new UserRef(a, r.AuthorName) : null,
+                r.DeletedAt is not null, shown ? r.Body : null, r.LikeCount, r.ReplyCount, r.CreatedAt, r.EditedAt,
+                userId is null ? null : r.Liked,
+                removed, removed && shown ? r.RemovalNote : null);
+        }).ToList();
         return new CommentPage(items, page, pageSize, total);
     }
 }

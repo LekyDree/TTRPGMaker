@@ -19,8 +19,10 @@ namespace TTRPGMaker.Domain;
 ///
 /// Postings are never hard-deleted once published. Deleting one makes it a
 /// tombstone (<see cref="PostingStatus.Deleted"/>): its version content is
-/// removed, but the row, its name and its credits stay so lineage keeps
-/// working. Only never-published drafts are really deleted.
+/// removed (unless it was ever reported: moderators keep it), but the row, its
+/// name and its credits stay so lineage keeps working. Only never-published
+/// drafts are really deleted. A moderator can remove one
+/// (<see cref="PostingStatus.Removed"/>) and restore it.
 /// </summary>
 public class Posting
 {
@@ -59,6 +61,16 @@ public class Posting
     public DateTimeOffset? LastVersionAt { get; set; }
 
     public DateTimeOffset? DeletedAt { get; set; }
+
+    /// <summary>When a moderator removed it (status Removed). Kept after a restore or delete, for history.</summary>
+    public DateTimeOffset? RemovedAt { get; set; }
+
+    /// <summary>The moderator's reason, shown to the publisher.</summary>
+    public string? RemovalNote { get; set; }
+
+    /// <summary>Set when it was removed only because of this (permanent) suspension; lifting it restores the posting.</summary>
+    public Guid? RemovedBySuspensionId { get; set; }
+    public Suspension? RemovedBySuspension { get; set; }
 
     // ----- Navigation properties -----
 
@@ -287,6 +299,17 @@ public class Notification
     /// <summary>How many people it covers: 1, or more for a summary.</summary>
     public int Count { get; set; } = 1;
 
+    /// <summary>The admin's message, for moderation notifications.</summary>
+    public string? Note { get; set; }
+
+    /// <summary>For AccountSuspended / SuspensionLifted and suspension appeal decisions.</summary>
+    public Guid? SuspensionId { get; set; }
+    public Suspension? Suspension { get; set; }
+
+    /// <summary>For AppealApproved / AppealDenied.</summary>
+    public Guid? AppealId { get; set; }
+    public Appeal? Appeal { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public DateTimeOffset? ReadAt { get; set; }
@@ -328,6 +351,18 @@ public class Comment
 
     /// <summary>Set when the author deleted it but replies keep it as a placeholder.</summary>
     public DateTimeOffset? DeletedAt { get; set; }
+
+    /// <summary>
+    /// Set while a moderator has it removed ("[removed by moderators]"): its
+    /// body is kept but hidden, and it can't be liked, replied to or edited.
+    /// </summary>
+    public DateTimeOffset? RemovedAt { get; set; }
+
+    public string? RemovalNote { get; set; }
+
+    /// <summary>Set when it was removed only because of this (permanent) suspension.</summary>
+    public Guid? RemovedBySuspensionId { get; set; }
+    public Suspension? RemovedBySuspension { get; set; }
 
     public ICollection<Comment> Replies { get; set; } = new List<Comment>();
 }

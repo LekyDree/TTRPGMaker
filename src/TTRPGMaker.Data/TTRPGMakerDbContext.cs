@@ -49,6 +49,10 @@ public class TTRPGMakerDbContext : DbContext
     public DbSet<Comment> Comments => Set<Comment>();
     public DbSet<CommentLike> CommentLikes => Set<CommentLike>();
     public DbSet<NotificationTimer> NotificationTimers => Set<NotificationTimer>();
+    public DbSet<Report> Reports => Set<Report>();
+    public DbSet<Appeal> Appeals => Set<Appeal>();
+    public DbSet<Suspension> Suspensions => Set<Suspension>();
+    public DbSet<ModerationAction> ModerationActions => Set<ModerationAction>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

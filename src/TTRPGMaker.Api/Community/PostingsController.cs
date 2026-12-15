@@ -21,10 +21,12 @@ namespace TTRPGMaker.Api.Community;
 public class PostingsController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly TimeProvider _clock;
 
-    public PostingsController(TTRPGMakerDbContext db)
+    public PostingsController(TTRPGMakerDbContext db, TimeProvider clock)
     {
         _db = db;
+        _clock = clock;
     }
 
     // ----- Browse and read -----
@@ -99,16 +101,17 @@ public class PostingsController : ControllerBase
             .Where(v => v.PostingId == id && (insider || v.PublishedAt != null))
             .OrderByDescending(v => v.VersionNumber)
             .ToListAsync();
-        return versions.Select(PostingQueries.ToSummary).ToList();
+        return versions.Select(v => PostingQueries.ToSummary(v, new Viewer(userId))).ToList();
     }
 
-    /// <summary>One version with its full snapshot (content is null once the posting is deleted).</summary>
+    /// <summary>One version with its full snapshot (content is null once the posting is deleted, and on a removed posting except for its publisher).</summary>
     [HttpGet("{id:guid}/versions/{versionNumber:int}")]
     [AllowAnonymous]
     public async Task<ActionResult<VersionResponse>> Version(Guid id, int versionNumber)
     {
         var userId = User.GetUserId();
-        if (!await PostingQueries.Visible(_db, userId).AnyAsync(p => p.Id == id))
+        var posting = await PostingQueries.Visible(_db, userId).AsNoTracking().FirstOrDefaultAsync(p => p.Id == id);
+        if (posting is null)
         {
             return NotFound();
         }
@@ -116,7 +119,7 @@ public class PostingsController : ControllerBase
         var insider = await PostingQueries.IsInsider(_db, id, userId);
         var version = await _db.PostingVersions.AsNoTracking().WithPackage()
             .FirstOrDefaultAsync(v => v.PostingId == id && v.VersionNumber == versionNumber && (insider || v.PublishedAt != null));
-        return version is null ? NotFound() : PostingQueries.ToResponse(version);
+        return version is null ? NotFound() : PostingQueries.ToResponse(version, new Viewer(userId));
     }
 
     /// <summary>
@@ -141,7 +144,8 @@ public class PostingsController : ControllerBase
 
         var viaIds = credits.Select(c => c.ViaPostingId).Distinct().ToList();
         var postings = await _db.Postings.Where(p => viaIds.Contains(p.Id))
-            .ToDictionaryAsync(p => p.Id, p => new { p.Name, p.Status });
+            .ToDictionaryAsync(p => p.Id, p => new { p.Name, p.Status, p.PublisherId });
+        var viewerId = User.GetUserId();
 
         var people = credits
             .Where(c => users.ContainsKey(c.CreditedUserId))
@@ -155,7 +159,7 @@ public class PostingsController : ControllerBase
                     .OrderBy(c => c.ViaPostingId == id ? 0 : 1)
                     .ThenBy(c => c.Role)
                     .Select(c => postings.TryGetValue(c.ViaPostingId, out var p)
-                        ? new CreditEntry(c.Role, c.ViaPostingId, p.Name, p.Status)
+                        ? new CreditEntry(c.Role, c.ViaPostingId, PostingQueries.NameFor(p.Status, p.PublisherId, p.Name, viewerId), p.Status)
                         : new CreditEntry(c.Role, c.ViaPostingId, "Deleted posting", PostingStatus.Deleted))
                     .ToList()),
             })
@@ -191,7 +195,8 @@ public class PostingsController : ControllerBase
             .OrderBy(p => p.Name).ThenBy(p => p.Id)
             .Select(p => new { p.Id, p.Kind, p.Name, p.Status, PublisherId = (Guid?)p.Publisher!.Id, PublisherName = p.Publisher!.Username })
             .ToListAsync();
-        return rows.Select(r => new PostingRef(r.Id, r.Kind, r.Name, r.Status,
+        var viewerId = User.GetUserId();
+        return rows.Select(r => new PostingRef(r.Id, r.Kind, PostingQueries.NameFor(r.Status, r.PublisherId, r.Name, viewerId), r.Status,
             r.PublisherId is { } pid ? new UserRef(pid, r.PublisherName) : null)).ToList();
     }
 
@@ -212,6 +217,10 @@ public class PostingsController : ControllerBase
         CreatePostingRequest request, [FromQuery] bool publish = false, [FromQuery] bool acknowledgeWarnings = false)
     {
         var userId = User.RequireUserId();
+        if (await Moderation.Suspensions.Check(_db, userId, _clock) is { } suspended)
+        {
+            return suspended;
+        }
 
         var error = FieldValidation.CheckText<Posting>(_db, nameof(Posting.Description), request.Description, "Description")
             ?? FieldValidation.CheckText<PostingVersion>(_db, nameof(PostingVersion.ReleaseNotes), request.ReleaseNotes, "Release notes")
@@ -221,7 +230,7 @@ public class PostingsController : ControllerBase
             return BadRequest(error);
         }
 
-        var (collaborators, collaboratorError) = await PostingPublishing.FindCollaborators(_db, userId, request.Collaborators);
+        var (collaborators, collaboratorError) = await PostingPublishing.FindCollaborators(_db, userId, request.Collaborators, _clock.GetUtcNow());
         if (collaboratorError is not null)
         {
             return BadRequest(collaboratorError);
@@ -300,6 +309,11 @@ public class PostingsController : ControllerBase
             return NotFound();
         }
 
+        if (await CheckWritable(posting, userId) is { } blocked)
+        {
+            return blocked;
+        }
+
         if (await _db.PostingVersions.AnyAsync(v => v.PostingId == id && v.PublishedAt == null))
         {
             return Conflict(new ConflictResponse("PendingVersionExists",
@@ -313,7 +327,7 @@ public class PostingsController : ControllerBase
             return BadRequest(error);
         }
 
-        var (collaborators, collaboratorError) = await PostingPublishing.FindCollaborators(_db, userId, request.Collaborators);
+        var (collaborators, collaboratorError) = await PostingPublishing.FindCollaborators(_db, userId, request.Collaborators, _clock.GetUtcNow(), id);
         if (collaboratorError is not null)
         {
             return BadRequest(collaboratorError);
@@ -381,7 +395,7 @@ public class PostingsController : ControllerBase
 
         var draft = await _db.PostingVersions.AsNoTracking().WithPackage()
             .FirstOrDefaultAsync(v => v.PostingId == id && v.PublishedAt == null);
-        return draft is null ? NotFound() : PostingQueries.ToResponse(draft);
+        return draft is null ? NotFound() : PostingQueries.ToResponse(draft, new Viewer(userId));
     }
 
     /// <summary>
@@ -397,6 +411,11 @@ public class PostingsController : ControllerBase
         if (posting is null)
         {
             return NotFound();
+        }
+
+        if (await CheckWritable(posting, userId) is { } blocked)
+        {
+            return blocked;
         }
 
         var error = FieldValidation.CheckText<PostingVersion>(_db, nameof(PostingVersion.ReleaseNotes), request.ReleaseNotes, "Release notes")
@@ -442,6 +461,11 @@ public class PostingsController : ControllerBase
         if (posting is null)
         {
             return NotFound();
+        }
+
+        if (await CheckWritable(posting, userId) is { } blocked)
+        {
+            return blocked;
         }
 
         string? error;
@@ -558,6 +582,11 @@ public class PostingsController : ControllerBase
             return NotFound();
         }
 
+        if (await CheckWritable(posting, userId) is { } blocked)
+        {
+            return blocked;
+        }
+
         await using var transaction = await _db.Database.BeginTransactionAsync();
         var version = await PostingPublishing.LockDraft(_db, id);
         if (version is null)
@@ -639,10 +668,15 @@ public class PostingsController : ControllerBase
         }
 
         var userId = User.RequireUserId();
-        var posting = await _db.Postings.FirstOrDefaultAsync(p => p.Id == id && p.PublisherId == userId && p.Status != PostingStatus.Deleted);
+        var posting = await OwnPosting(id, userId);
         if (posting is null)
         {
             return NotFound();
+        }
+
+        if (await CheckWritable(posting, userId) is { } blocked)
+        {
+            return blocked;
         }
 
         if (patch.Has("description"))
@@ -698,6 +732,11 @@ public class PostingsController : ControllerBase
             return NotFound("Posting not found.");
         }
 
+        if (await CheckWritable(posting, userId) is { } blocked)
+        {
+            return blocked;
+        }
+
         if (posting.Kind != PostingKind.Ability)
         {
             return BadRequest("Only ability postings have tags.");
@@ -737,6 +776,11 @@ public class PostingsController : ControllerBase
         if (posting is null)
         {
             return NotFound("Posting not found.");
+        }
+
+        if (await CheckWritable(posting, userId) is { } blocked)
+        {
+            return blocked;
         }
 
         if (posting.Kind != PostingKind.Ability)
@@ -782,15 +826,42 @@ public class PostingsController : ControllerBase
         await _db.Comments.Where(c => c.PostingId == id).ExecuteDeleteAsync();
         await _db.NotificationTimers.Where(t => t.PostingId == id).ExecuteDeleteAsync();
         await _db.PostingVersions.Where(v => v.PostingId == id && v.PublishedAt == null).ExecuteDeleteAsync();
+
+        // A posting moderators have looked at, or been asked to, keeps its
+        // content for them (nobody else sees a deleted posting's content).
+        var keepContent = await _db.Reports.AnyAsync(r => r.PostingId == id && r.CommentId == null)
+            || await _db.ModerationActions.AnyAsync(a => a.PostingId == id && a.CommentId == null);
         await _db.PostingVersions.Where(v => v.PostingId == id).ExecuteUpdateAsync(s => s
-            .SetProperty(v => v.Content, (string?)null)
+            .SetProperty(v => v.Content, v => keepContent ? v.Content : null)
             .SetProperty(v => v.Checks, (string?)null));
+
+        // Appeals of the posting or its (now deleted) comments are moot.
+        var now = _clock.GetUtcNow();
+        await _db.Appeals.Where(a => a.PostingId == id && a.Status == AppealStatus.Pending).ExecuteUpdateAsync(s => s
+            .SetProperty(a => a.Status, AppealStatus.Withdrawn)
+            .SetProperty(a => a.DecidedAt, now));
         await _db.PostingTags.Where(t => t.PostingId == id).ExecuteDeleteAsync();
         await _db.PostingCollaborators
             .Where(c => c.PostingId == id && c.Status != CollaboratorStatus.Accepted)
             .ExecuteDeleteAsync();
         await transaction.CommitAsync();
         return NoContent();
+    }
+
+    /// <summary>
+    /// Null if the user may change this posting of theirs: 409 PostingRemoved
+    /// while moderators have it removed (it can still be deleted, or appealed),
+    /// 403 Suspended while the user is suspended.
+    /// </summary>
+    private async Task<ActionResult?> CheckWritable(Posting posting, Guid userId)
+    {
+        if (posting.Status == PostingStatus.Removed)
+        {
+            return Conflict(new ConflictResponse("PostingRemoved",
+                "Moderators removed this posting, so it can't be changed. You can appeal or delete it."));
+        }
+
+        return await Moderation.Suspensions.Check(_db, userId, _clock);
     }
 
     /// <summary>A posting of yours that isn't deleted, or null.</summary>

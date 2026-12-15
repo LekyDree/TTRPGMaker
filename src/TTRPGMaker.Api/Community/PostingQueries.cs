@@ -29,31 +29,45 @@ public static class PostingQueries
             : db.Postings.AnyAsync(p => p.Id == postingId
                 && (p.PublisherId == userId || p.Collaborators.Any(c => c.UserId == userId)));
 
+    /// <summary>Loads what version responses need: the posting and the required package posting.</summary>
     public static IQueryable<PostingVersion> WithPackage(this IQueryable<PostingVersion> versions) =>
-        versions.Include(v => v.RequiredPackagePosting);
+        versions.Include(v => v.Posting).Include(v => v.RequiredPackagePosting);
 
-    public static VersionSummary ToSummary(PostingVersion v)
+    /// <summary>Null when the viewer may not see this posting's name (it was removed by moderators), otherwise the name.</summary>
+    public static string? NameFor(PostingStatus status, Guid? publisherId, string name, Guid? viewerId) =>
+        HidesName(status, publisherId, viewerId) ? null : name;
+
+    /// <summary>
+    /// A removed posting's name could be what got it reported, so only its
+    /// publisher (and admins, through the admin endpoints) sees it.
+    /// </summary>
+    public static bool HidesName(PostingStatus status, Guid? publisherId, Guid? viewerId) =>
+        status == PostingStatus.Removed && (viewerId is null || publisherId != viewerId);
+
+    /// <param name="v">Loaded with <see cref="WithPackage"/>.</param>
+    public static VersionSummary ToSummary(PostingVersion v, Viewer viewer)
     {
         var checks = DraftChecksOf(v);
-        return new(v.Id, v.VersionNumber, v.Name, v.ReleaseNotes, v.CreatedAt, v.PublishedAt, RequiredPackage(v),
-            v.PublishedAt is null ? v.SourceId : null, checks?.FormulaErrors, checks?.ExternalReferences);
+        return new(v.Id, v.VersionNumber, viewer.Hides(v.Posting) ? null : v.Name, v.ReleaseNotes, v.CreatedAt, v.PublishedAt,
+            RequiredPackage(v, viewer), v.PublishedAt is null ? v.SourceId : null, checks?.FormulaErrors, checks?.ExternalReferences);
     }
 
-    public static VersionResponse ToResponse(PostingVersion v)
+    /// <param name="v">Loaded with <see cref="WithPackage"/>.</param>
+    public static VersionResponse ToResponse(PostingVersion v, Viewer viewer)
     {
         var checks = DraftChecksOf(v);
-        return new(v.Id, v.VersionNumber, v.Name, v.ReleaseNotes, v.CreatedAt, v.PublishedAt, RequiredPackage(v),
-            v.PublishedAt is null ? v.SourceId : null, checks?.FormulaErrors, checks?.ExternalReferences,
-            v.Content is null ? null : JsonDocument.Parse(v.Content).RootElement.Clone());
+        return new(v.Id, v.VersionNumber, viewer.Hides(v.Posting) ? null : v.Name, v.ReleaseNotes, v.CreatedAt, v.PublishedAt,
+            RequiredPackage(v, viewer), v.PublishedAt is null ? v.SourceId : null, checks?.FormulaErrors, checks?.ExternalReferences,
+            v.Content is null || !viewer.SeesContent(v.Posting) ? null : JsonDocument.Parse(v.Content).RootElement.Clone());
     }
 
     /// <summary>The stored check results, for the pending draft only.</summary>
     private static DraftChecks? DraftChecksOf(PostingVersion v) =>
         v.PublishedAt is null ? PostingPublishing.ReadChecks(v.Checks) : null;
 
-    private static RequiredPackageResponse? RequiredPackage(PostingVersion v) =>
+    private static RequiredPackageResponse? RequiredPackage(PostingVersion v, Viewer viewer) =>
         v.RequiredPackagePosting is { } p && v.PackageRequirement is { } requirement
-            ? new RequiredPackageResponse(p.Id, p.Name, p.Status, requirement)
+            ? new RequiredPackageResponse(p.Id, viewer.Hides(p) ? null : p.Name, p.Status, requirement)
             : null;
 
     /// <summary>The latest published version, or null for a draft.</summary>
@@ -94,6 +108,9 @@ public static class PostingQueries
             downloaded = await db.PostingDownloads.AnyAsync(d => d.PostingId == postingId && d.UserId == userId);
         }
 
+        var viewer = new Viewer(userId);
+        var hidden = viewer.Hides(posting);
+
         var collaborators = posting.Collaborators
             .Where(c => insider || c.Status == CollaboratorStatus.Accepted)
             .OrderBy(c => c.InvitedAt).ThenBy(c => c.User.Username, StringComparer.Ordinal)
@@ -101,15 +118,17 @@ public static class PostingQueries
             .ToList();
 
         return new PostingResponse(
-            posting.Id, posting.Kind, posting.Status, posting.Name, posting.Description,
+            posting.Id, posting.Kind, posting.Status, hidden ? null : posting.Name, hidden ? null : posting.Description,
             posting.Publisher is { } u ? new UserRef(u.Id, u.Username) : null,
             posting.LikeCount, posting.DownloadCount, posting.CommentCount, posting.CommentsEnabled,
             posting.CreatedAt, posting.PublishedAt, posting.LastVersionAt, posting.DeletedAt,
-            latest is null ? null : ToSummary(latest),
-            pending is null ? null : ToSummary(pending),
-            posting.Tags.Select(t => t.Tag.Name).OrderBy(n => n, StringComparer.Ordinal).ToList(),
+            latest is null ? null : ToSummary(latest, viewer),
+            pending is null ? null : ToSummary(pending, viewer),
+            hidden ? [] : posting.Tags.Select(t => t.Tag.Name).OrderBy(n => n, StringComparer.Ordinal).ToList(),
             collaborators,
-            liked, downloaded);
+            liked, downloaded,
+            posting.Status == PostingStatus.Removed ? posting.RemovedAt : null,
+            posting.Status == PostingStatus.Removed && posting.PublisherId == userId ? posting.RemovalNote : null);
     }
 
     public static CollaboratorResponse ToResponse(PostingCollaborator c) =>
@@ -153,16 +172,22 @@ public static class PostingQueries
                 LatestVersion = p.Versions.Where(v => v.PublishedAt != null).Max(v => (int?)v.VersionNumber),
                 Tags = p.Tags.Select(t => t.Tag.Name).ToList(),
                 Liked = userId != null && p.Likes.Any(l => l.UserId == userId),
+                RemovedAt = p.Status == PostingStatus.Removed ? p.RemovedAt : null,
+                RemovalNote = p.Status == PostingStatus.Removed && userId != null && p.PublisherId == userId ? p.RemovalNote : null,
+                Mine = userId != null && p.PublisherId == userId,
             })
             .AsNoTracking()
             .ToListAsync();
 
         var items = rows.Select(r => new PostingSummary(
-            r.Id, r.Kind, r.Status, r.Name, r.Description,
+            r.Id, r.Kind, r.Status,
+            r.Status == PostingStatus.Removed && !r.Mine ? null : r.Name,
+            r.Status == PostingStatus.Removed && !r.Mine ? null : r.Description,
             r.PublisherId is { } pid ? new UserRef(pid, r.PublisherName) : null,
             r.LikeCount, r.DownloadCount, r.CommentCount, r.CommentsEnabled, r.CreatedAt, r.PublishedAt, r.LastVersionAt, r.LatestVersion,
-            r.Tags.OrderBy(n => n, StringComparer.Ordinal).ToList(),
-            userId is null ? null : r.Liked)).ToList();
+            r.Status == PostingStatus.Removed && !r.Mine ? [] : r.Tags.OrderBy(n => n, StringComparer.Ordinal).ToList(),
+            userId is null ? null : r.Liked,
+            r.RemovedAt, r.RemovalNote)).ToList();
 
         return new PostingPage(items, page, pageSize, total);
     }
@@ -172,4 +197,26 @@ public static class PostingQueries
         page < 1 ? "'page' must be 1 or more."
         : pageSize is < 1 or > MaxPageSize ? $"'pageSize' must be between 1 and {MaxPageSize}."
         : null;
+}
+
+/// <summary>
+/// Who is looking at a posting: a user (or null when signed out), or an
+/// admin through the admin endpoints, who sees everything.
+/// </summary>
+public readonly record struct Viewer(Guid? UserId, bool IsAdmin = false)
+{
+    public static Viewer Admin => new(null, true);
+
+    /// <summary>True when the posting was removed by moderators and this isn't its publisher (or an admin).</summary>
+    public bool Hides(Posting posting) => !IsAdmin && PostingQueries.HidesName(posting.Status, posting.PublisherId, UserId);
+
+    /// <summary>
+    /// Whether the viewer may see the posting's snapshots: live postings and
+    /// drafts, and removed ones for their publisher. Deleted postings have no
+    /// content, except ones kept for moderators, which only admins see.
+    /// </summary>
+    public bool SeesContent(Posting posting) =>
+        IsAdmin
+        || posting.Status is PostingStatus.Active or PostingStatus.Draft
+        || (posting.Status == PostingStatus.Removed && UserId is not null && posting.PublisherId == UserId);
 }

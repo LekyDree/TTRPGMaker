@@ -13,13 +13,16 @@ public enum PostingKind
 /// published (it is waiting for collaborators, or for its publisher) and is
 /// only visible to its publisher and collaborators. Active is live on the
 /// community page. Deleted is a tombstone: the row, its name and its credits
-/// stay so lineage still works, but its content is gone.
+/// stay so lineage still works, but its content is gone. Removed was taken
+/// down by a moderator: hidden like a tombstone, but its content is kept so it
+/// can be restored.
 /// </summary>
 public enum PostingStatus
 {
     Draft,
     Active,
-    Deleted
+    Deleted,
+    Removed
 }
 
 /// <summary>How strongly a character posting points at the package it was built with.</summary>
@@ -79,7 +82,33 @@ public enum NotificationType
     CommentLiked,
 
     /// <summary>People replied directly to your comment.</summary>
-    CommentReplied
+    CommentReplied,
+
+    // Moderation notifications: always sent. Note carries the admin's message where there is one.
+
+    /// <summary>A report you made was resolved and action was taken.</summary>
+    ReportActionTaken,
+
+    /// <summary>A report you made was resolved with no action.</summary>
+    ReportDismissed,
+
+    PostingRemoved,
+    PostingRestored,
+    CommentRemoved,
+    CommentRestored,
+
+    /// <summary>Your appeal was approved (the item is restored, or the suspension lifted).</summary>
+    AppealApproved,
+
+    AppealDenied,
+
+    /// <summary>You were suspended (SuspensionId says for how long).</summary>
+    AccountSuspended,
+
+    SuspensionLifted,
+
+    /// <summary>An admin reset your username to a random one; you can choose a new one.</summary>
+    UsernameReset
 }
 
 /// <summary>

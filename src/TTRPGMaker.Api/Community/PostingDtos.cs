@@ -97,7 +97,7 @@ public enum RequiredPackageChoice
 
 public record UserRef(Guid Id, string Username);
 
-public record RequiredPackageResponse(Guid PostingId, string Name, PostingStatus Status, PackageRequirement Requirement);
+public record RequiredPackageResponse(Guid PostingId, string? Name, PostingStatus Status, PackageRequirement Requirement);
 
 /// <summary>
 /// A version. SourceId, FormulaErrors and ExternalReferences are only set on
@@ -107,7 +107,7 @@ public record RequiredPackageResponse(Guid PostingId, string Name, PostingStatus
 public record VersionSummary(
     Guid Id,
     int VersionNumber,
-    string Name,
+    string? Name,
     string? ReleaseNotes,
     DateTimeOffset CreatedAt,
     DateTimeOffset? PublishedAt,
@@ -120,7 +120,7 @@ public record VersionSummary(
 public record VersionResponse(
     Guid Id,
     int VersionNumber,
-    string Name,
+    string? Name,
     string? ReleaseNotes,
     DateTimeOffset CreatedAt,
     DateTimeOffset? PublishedAt,
@@ -132,12 +132,15 @@ public record VersionResponse(
 
 public record CollaboratorResponse(Guid UserId, string Username, CollaboratorStatus Status, DateTimeOffset InvitedAt, DateTimeOffset? RespondedAt);
 
-/// <summary>One posting in a list. LikedByMe is null when not signed in.</summary>
+/// <summary>
+/// One posting in a list. LikedByMe is null when not signed in. RemovalNote
+/// (the moderator's reason) is only filled in for your own removed postings.
+/// </summary>
 public record PostingSummary(
     Guid Id,
     PostingKind Kind,
     PostingStatus Status,
-    string Name,
+    string? Name,
     string? Description,
     UserRef? Publisher,
     int LikeCount,
@@ -149,19 +152,25 @@ public record PostingSummary(
     DateTimeOffset? LastVersionAt,
     int? LatestVersion,
     List<string> Tags,
-    bool? LikedByMe);
+    bool? LikedByMe,
+    DateTimeOffset? RemovedAt,
+    string? RemovalNote);
 
 public record PostingPage(List<PostingSummary> Items, int Page, int PageSize, int TotalCount);
 
 /// <summary>
 /// A whole posting. PendingVersion and non-accepted collaborators are only
-/// shown to its publisher and collaborators.
+/// shown to its publisher and collaborators. A posting removed by moderators
+/// (status Removed) shows no name, description or tags except to its
+/// publisher, who also sees RemovalNote (the moderator's reason). Its name is
+/// hidden (null) everywhere else it appears too: versions, credits, lineage,
+/// required packages, collaborations, notifications and reports.
 /// </summary>
 public record PostingResponse(
     Guid Id,
     PostingKind Kind,
     PostingStatus Status,
-    string Name,
+    string? Name,
     string? Description,
     UserRef? Publisher,
     int LikeCount,
@@ -177,18 +186,20 @@ public record PostingResponse(
     List<string> Tags,
     List<CollaboratorResponse> Collaborators,
     bool? LikedByMe,
-    bool? DownloadedByMe);
+    bool? DownloadedByMe,
+    DateTimeOffset? RemovedAt,
+    string? RemovalNote);
 
 public record LikeResponse(bool Liked, int LikeCount);
 
-public record CreditEntry(CreditRole Role, Guid PostingId, string PostingName, PostingStatus PostingStatus);
+public record CreditEntry(CreditRole Role, Guid PostingId, string? PostingName, PostingStatus PostingStatus);
 
 public record CreditedUser(Guid UserId, string Username, List<CreditEntry> Credits);
 
 /// <summary>Everyone involved. Deleted accounts are only counted.</summary>
 public record CreditsResponse(List<CreditedUser> Users, int DeletedUserCount);
 
-public record PostingRef(Guid Id, PostingKind Kind, string Name, PostingStatus Status, UserRef? Publisher);
+public record PostingRef(Guid Id, PostingKind Kind, string? Name, PostingStatus Status, UserRef? Publisher);
 
 public record LineageResponse(List<PostingRef> Parents, List<PostingRef> Children);
 
@@ -196,13 +207,15 @@ public record DownloadResponse(PostingKind Kind, Guid Id, string Name, int Versi
 
 public record ProfileResponse(Guid Id, string Username, DateTimeOffset CreatedAt, int AbilityPostings, int PackagePostings, int CharacterPostings);
 
-public record CollaborationInvite(Guid PostingId, PostingKind Kind, string Name, UserRef? Publisher, CollaboratorStatus Status, DateTimeOffset InvitedAt);
+public record CollaborationInvite(Guid PostingId, PostingKind Kind, string? Name, UserRef? Publisher, CollaboratorStatus Status, DateTimeOffset InvitedAt);
 
 /// <summary>
 /// CommentId is your comment it's about (CommentLiked, CommentReplied);
 /// ReplyId is the new comment (single PostingCommented, CommentReplied).
 /// Count is how many people it covers (more than 1 for a summary; Actor is
-/// then the latest of them).
+/// then the latest of them). Moderation notifications (ReportActionTaken
+/// through UsernameReset) have no actor; Note is the moderator's message,
+/// SuspensionId and AppealId say which suspension or appeal it's about.
 /// </summary>
 public record NotificationResponse(
     Guid Id,
@@ -214,7 +227,10 @@ public record NotificationResponse(
     UserRef? Actor,
     int Count,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? ReadAt);
+    DateTimeOffset? ReadAt,
+    string? Note,
+    Guid? SuspensionId,
+    Guid? AppealId);
 
 public record NotificationSettingsResponse(
     NotificationFrequency PostNotifications,
@@ -225,7 +241,9 @@ public record NotificationSettingsResponse(
 /// A comment. A deleted placeholder (IsDeleted) has no author or body. A null
 /// author on a comment that isn't deleted means the author's account was
 /// deleted ("Deleted user"). LikedByMe is null when not signed in.
-/// ReplyCount counts direct replies, placeholders included.
+/// ReplyCount counts direct replies, placeholders included. A comment removed
+/// by moderators (IsRemoved: "[removed by moderators]") shows no author or
+/// body, except to its author, who also sees RemovalNote.
 /// </summary>
 public record CommentResponse(
     Guid Id,
@@ -238,7 +256,9 @@ public record CommentResponse(
     int ReplyCount,
     DateTimeOffset CreatedAt,
     DateTimeOffset? EditedAt,
-    bool? LikedByMe);
+    bool? LikedByMe,
+    bool IsRemoved,
+    string? RemovalNote);
 
 public record CommentPage(List<CommentResponse> Items, int Page, int PageSize, int TotalCount);
 
