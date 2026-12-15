@@ -360,6 +360,91 @@ namespace TTRPGMaker.Data.Migrations
                     b.ToTable("CharacterShares");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.Comment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid?>("AuthorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Body")
+                        .HasMaxLength(5000)
+                        .HasColumnType("character varying(5000)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("EditedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("LikeCount")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("ParentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ReplyCount")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AuthorId");
+
+                    b.HasIndex("ParentId");
+
+                    b.HasIndex("PostingId", "ParentId", "CreatedAt");
+
+                    b.HasIndex("PostingId", "ParentId", "LikeCount");
+
+                    b.ToTable("Comments", t =>
+                        {
+                            t.HasCheckConstraint("CK_Comments_Body", "(\"DeletedAt\" IS NULL) = (\"Body\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_Comments_LikeCount", "\"LikeCount\" >= 0");
+
+                            t.HasCheckConstraint("CK_Comments_ReplyCount", "\"ReplyCount\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.CommentLike", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("CommentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CommentId");
+
+                    b.HasIndex("UserId", "CommentId")
+                        .IsUnique();
+
+                    b.ToTable("CommentLikes");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.DefaultCharacter", b =>
                 {
                     b.Property<Guid>("Id")
@@ -507,6 +592,12 @@ namespace TTRPGMaker.Data.Migrations
                     b.Property<Guid?>("ActorId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("CommentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Count")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
@@ -517,6 +608,9 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.Property<DateTimeOffset?>("ReadAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReplyId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Type")
                         .IsRequired()
@@ -530,11 +624,63 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasIndex("ActorId");
 
+                    b.HasIndex("CommentId");
+
                     b.HasIndex("PostingId");
+
+                    b.HasIndex("ReplyId");
 
                     b.HasIndex("UserId", "CreatedAt");
 
-                    b.ToTable("Notifications");
+                    b.ToTable("Notifications", t =>
+                        {
+                            t.HasCheckConstraint("CK_Notifications_Count", "\"Count\" >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.NotificationTimer", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid?>("CommentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<List<Guid>>("PendingActorIds")
+                        .IsRequired()
+                        .HasColumnType("uuid[]");
+
+                    b.Property<Guid>("PostingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SubjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("WindowEndsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CommentId");
+
+                    b.HasIndex("PostingId");
+
+                    b.HasIndex("WindowEndsAt");
+
+                    b.HasIndex("UserId", "Type", "SubjectId")
+                        .IsUnique();
+
+                    b.ToTable("NotificationTimers");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.Package", b =>
@@ -585,6 +731,12 @@ namespace TTRPGMaker.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<int>("CommentCount")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("CommentsEnabled")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .ValueGeneratedOnAdd()
@@ -642,6 +794,8 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.ToTable("Postings", t =>
                         {
+                            t.HasCheckConstraint("CK_Postings_CommentCount", "\"CommentCount\" >= 0");
+
                             t.HasCheckConstraint("CK_Postings_DownloadCount", "\"DownloadCount\" >= 0");
 
                             t.HasCheckConstraint("CK_Postings_LikeCount", "\"LikeCount\" >= 0");
@@ -941,6 +1095,14 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("uuid")
                         .HasDefaultValueSql("gen_random_uuid()");
 
+                    b.Property<bool>("CollaborationNotifications")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("CommentNotifications")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
@@ -954,6 +1116,11 @@ namespace TTRPGMaker.Data.Migrations
                     b.Property<string>("PasswordHash")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<string>("PostNotifications")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<string>("Username")
                         .IsRequired()
@@ -1153,6 +1320,50 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.Comment", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.User", "Author")
+                        .WithMany()
+                        .HasForeignKey("AuthorId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.Comment", "Parent")
+                        .WithMany("Replies")
+                        .HasForeignKey("ParentId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("TTRPGMaker.Domain.Posting", "Posting")
+                        .WithMany("Comments")
+                        .HasForeignKey("PostingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Author");
+
+                    b.Navigation("Parent");
+
+                    b.Navigation("Posting");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.CommentLike", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.Comment", "Comment")
+                        .WithMany()
+                        .HasForeignKey("CommentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Comment");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.DefaultCharacter", b =>
                 {
                     b.HasOne("TTRPGMaker.Domain.Package", "Package")
@@ -1230,9 +1441,19 @@ namespace TTRPGMaker.Data.Migrations
                         .HasForeignKey("ActorId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("TTRPGMaker.Domain.Comment", "Comment")
+                        .WithMany()
+                        .HasForeignKey("CommentId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
                     b.HasOne("TTRPGMaker.Domain.Posting", "Posting")
                         .WithMany()
                         .HasForeignKey("PostingId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("TTRPGMaker.Domain.Comment", "Reply")
+                        .WithMany()
+                        .HasForeignKey("ReplyId")
                         .OnDelete(DeleteBehavior.Cascade);
 
                     b.HasOne("TTRPGMaker.Domain.User", "User")
@@ -1242,6 +1463,36 @@ namespace TTRPGMaker.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Actor");
+
+                    b.Navigation("Comment");
+
+                    b.Navigation("Posting");
+
+                    b.Navigation("Reply");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.NotificationTimer", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.Comment", "Comment")
+                        .WithMany()
+                        .HasForeignKey("CommentId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("TTRPGMaker.Domain.Posting", "Posting")
+                        .WithMany()
+                        .HasForeignKey("PostingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Comment");
 
                     b.Navigation("Posting");
 
@@ -1431,6 +1682,11 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("Abilities");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.Comment", b =>
+                {
+                    b.Navigation("Replies");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.DefaultCharacter", b =>
                 {
                     b.Navigation("Abilities");
@@ -1455,6 +1711,8 @@ namespace TTRPGMaker.Data.Migrations
             modelBuilder.Entity("TTRPGMaker.Domain.Posting", b =>
                 {
                     b.Navigation("Collaborators");
+
+                    b.Navigation("Comments");
 
                     b.Navigation("Credits");
 

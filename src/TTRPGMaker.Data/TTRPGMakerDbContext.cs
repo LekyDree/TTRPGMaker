@@ -46,6 +46,9 @@ public class TTRPGMakerDbContext : DbContext
     public DbSet<PostingLineage> PostingLineages => Set<PostingLineage>();
     public DbSet<PostingTag> PostingTags => Set<PostingTag>();
     public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<Comment> Comments => Set<Comment>();
+    public DbSet<CommentLike> CommentLikes => Set<CommentLike>();
+    public DbSet<NotificationTimer> NotificationTimers => Set<NotificationTimer>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

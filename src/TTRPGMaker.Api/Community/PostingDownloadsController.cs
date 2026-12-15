@@ -23,11 +23,16 @@ public class PostingDownloadsController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
     private readonly CharacterResolution _resolution;
+    private readonly ActivityNotifier _notifier;
 
-    public PostingDownloadsController(TTRPGMakerDbContext db, CharacterResolution resolution)
+    /// <summary>Postings this request counted a first download of, notified once the download is saved.</summary>
+    private readonly List<Guid> _counted = new();
+
+    public PostingDownloadsController(TTRPGMakerDbContext db, CharacterResolution resolution, ActivityNotifier notifier)
     {
         _db = db;
         _resolution = resolution;
+        _notifier = notifier;
     }
 
     /// <summary>
@@ -183,6 +188,7 @@ public class PostingDownloadsController : ControllerBase
 
             await RecordDownload(posting.Id, userId);
             await transaction.CommitAsync();
+            await NotifyDownloads(userId);
         }
         catch (DbUpdateException ex) when (ex.IsUniqueViolation() || ex.IsForeignKeyViolation())
         {
@@ -264,6 +270,7 @@ public class PostingDownloadsController : ControllerBase
             await _db.SaveChangesAsync();
             await RecordDownload(posting.Id, userId);
             await transaction.CommitAsync();
+            await NotifyDownloads(userId);
         }
         catch (DbUpdateException ex) when (ex.IsUniqueViolation() || ex.IsForeignKeyViolation())
         {
@@ -528,6 +535,7 @@ public class PostingDownloadsController : ControllerBase
             }
 
             await transaction.CommitAsync();
+            await NotifyDownloads(userId);
         }
         catch (DbUpdateException ex) when (ex.IsUniqueViolation() || ex.IsForeignKeyViolation())
         {
@@ -552,6 +560,18 @@ public class PostingDownloadsController : ControllerBase
         {
             await _db.Postings.Where(p => p.Id == postingId)
                 .ExecuteUpdateAsync(s => s.SetProperty(p => p.DownloadCount, p => p.DownloadCount + 1));
+            _counted.Add(postingId);
         }
+    }
+
+    /// <summary>Tells the publishers about first downloads, after the download has committed.</summary>
+    private async Task NotifyDownloads(Guid userId)
+    {
+        foreach (var postingId in _counted)
+        {
+            await _notifier.PostingActivity(NotificationType.PostingDownloaded, postingId, userId);
+        }
+
+        _counted.Clear();
     }
 }

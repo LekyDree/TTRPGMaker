@@ -60,12 +60,16 @@ public class UsersController : ControllerBase
         {
             await using var transaction = await _db.Database.BeginTransactionAsync();
 
-            // Community: their likes go (and stop counting); their drafts and
-            // pending versions are thrown away. Their published postings stay
-            // (publisher set to null), as do their downloads and credits.
+            // Community: their likes of postings and comments go (and stop
+            // counting); their drafts and pending versions are thrown away. Their
+            // published postings stay (publisher set to null), as do their
+            // downloads, credits and comments (shown as "Deleted user").
             await _db.Postings.Where(p => p.Likes.Any(l => l.UserId == userId))
                 .ExecuteUpdateAsync(s => s.SetProperty(p => p.LikeCount, p => p.LikeCount - 1));
             await _db.PostingLikes.Where(l => l.UserId == userId).ExecuteDeleteAsync();
+            await _db.Comments.Where(c => _db.CommentLikes.Any(l => l.CommentId == c.Id && l.UserId == userId))
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.LikeCount, c => c.LikeCount - 1));
+            await _db.CommentLikes.Where(l => l.UserId == userId).ExecuteDeleteAsync();
             await _db.Postings.Where(p => p.PublisherId == userId && p.Status == PostingStatus.Draft).ExecuteDeleteAsync();
             await _db.PostingVersions.Where(v => v.Posting.PublisherId == userId && v.PublishedAt == null).ExecuteDeleteAsync();
 

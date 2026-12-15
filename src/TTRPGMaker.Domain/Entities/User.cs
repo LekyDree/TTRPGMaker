@@ -22,6 +22,15 @@ public class User
 
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>Activity on postings you published.</summary>
+    public NotificationFrequency PostNotifications { get; set; } = NotificationFrequency.Sometimes;
+
+    /// <summary>Likes of and replies to your comments.</summary>
+    public NotificationFrequency CommentNotifications { get; set; } = NotificationFrequency.Sometimes;
+
+    /// <summary>Also hear about postings you're an accepted collaborator on (at the PostNotifications frequency).</summary>
+    public bool CollaborationNotifications { get; set; }
+
     // ----- Navigation properties -----
     // These let EF Core load related rows (e.g. user.AbilityDefinitions)
     // and are also how we describe the relationships to EF Core in the

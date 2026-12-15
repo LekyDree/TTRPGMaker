@@ -41,6 +41,10 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
 
         builder.Property(u => u.CreatedAt).HasDefaultValueSql("now()");
 
+        // Defaults are set on the entity (Sometimes, Sometimes, off), not in the database.
+        builder.Property(u => u.PostNotifications).HasConversion<string>().HasMaxLength(20);
+        builder.Property(u => u.CommentNotifications).HasConversion<string>().HasMaxLength(20);
+
         // Usernames and emails must be unique across all users. Usernames are
         // case-sensitive ("Bob" and "bob" are different accounts). Emails are
         // not: they're always stored trimmed and lowercase (AuthController

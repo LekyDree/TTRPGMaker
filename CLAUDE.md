@@ -38,7 +38,7 @@ src/
     Packages/           PackagesController, PackageDtos
     DefaultCharacters/  templates, their categories and abilities
     Characters/         characters, ability/attribute instances, CharacterResolution
-    Community/          postings, versions, downloads, likes, collaborators, credits, notifications, profiles
+    Community/          postings, versions, downloads, likes, collaborators, credits, comments, notifications (+ timers), profiles
     Common/             FieldValidation, DbErrors, EmailAddresses, ConflictResponse
 tests/TTRPGMaker.Tests/     xunit unit tests (formula engine, resolution engine), no database
 tests/TTRPGMaker.Api.Tests/ xunit API tests: the real API in memory against a test database
@@ -100,7 +100,7 @@ Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, wh
 - JWT access token valid 1 hour, `sub` = user id. **`options.MapInboundClaims = false;` is required** in `AddJwtBearer`, or `sub` gets remapped and `RequireUserId` fails with a 500.
 - Refresh tokens are DB-backed (`RefreshToken` entity), stored as a SHA-256 hash, sent as an httpOnly cookie named `refreshToken`, **rotated on every refresh**. Lifetime is 1 day, or 30 days with remember-me.
 - Emails are validated, lowercased and unique. Email confirmation by link is NOT implemented.
-- **Account deletion:** `DELETE /api/users/me` with body `{ password }` (`Auth/UsersController.cs`). 400 if the password is missing, 401 if it's wrong. In one transaction it: decrements `LikeCount` on postings the user liked and deletes those likes, deletes their draft postings and pending versions, then deletes characters, packages and library abilities (an order that respects the Restrict FKs), then the user (cascading refresh tokens, shares, collaborator rows, notifications). It clears the refresh cookie. Published postings stay (`PublisherId` SetNull), downloads stay (`PostingDownload.UserId` SetNull, so counts stay true), and credits stay (no FK), shown as a deleted user.
+- **Account deletion:** `DELETE /api/users/me` with body `{ password }` (`Auth/UsersController.cs`). 400 if the password is missing, 401 if it's wrong. In one transaction it: decrements `LikeCount` on postings the user liked and deletes those likes, deletes their draft postings and pending versions, then deletes characters, packages and library abilities (an order that respects the Restrict FKs), then the user (cascading refresh tokens, shares, collaborator rows, notifications). It also decrements `LikeCount` on comments the user liked and deletes those likes. It clears the refresh cookie. Published postings stay (`PublisherId` SetNull), downloads stay (`PostingDownload.UserId` SetNull, so counts stay true), credits stay (no FK), and comments stay (`AuthorId` SetNull), all shown as a deleted user.
 - `OnTokenValidated` in `Program.cs` rejects a token whose user no longer exists, so a deleted account's unexpired access token is a 401 at once (one primary-key lookup per authenticated request).
 
 ## Abilities, attributes, enums, tags (done and tested)
@@ -160,7 +160,7 @@ Code in `src/TTRPGMaker.Api/Characters/`. Everything is scoped to the character'
 - Applies to PUT/PATCH of ability instances and attribute instances (scope: every formula on the character), and of **package** ability definitions and definition attributes (scope: that package's formulas; attribute renames also match `this.[X]` in the same ability). **Library definitions (no package) never check or rewrite formulas.** Definition rewrites never touch characters (copy-on-add).
 - `playground/Scratch` is currently a one-off converter from the old unbracketed syntax (dry run by default, `-- --apply` to write and recompute every character). The local DB had no formulas to convert.
 
-## Community (done and tested, phase 1)
+## Community (done and tested, phases 1 and 2)
 
 Code in `src/TTRPGMaker.Api/Community/`. Entities in `Domain/Entities/Postings.cs`, enums in `Domain/CommunityEnums.cs`, configs in `Data/Configurations/PostingConfigurations.cs`.
 
@@ -175,8 +175,19 @@ Code in `src/TTRPGMaker.Api/Community/`. Entities in `Domain/Entities/Postings.c
 - **`OriginPostingId`** (SetNull FK) on `Package`, `AbilityDefinition`, `Character`, `AbilityInstance`. Set on download, and carried along by ability copy and copy-on-add to characters (`CharacterQueries.Snapshot`).
 - **`PostingTag`** (ability postings only, Restrict on tag; `TagsController` delete checks it). Initial tags come from the ability. They're editable on the posting (drafts included; later versions don't change them), and are what the downloaded ability gets.
 - **Drafts.** Every posting and every new version starts as a draft (the pending `PostingVersion`) unless the request has `?publish=true`. A draft holds a snapshot taken when it was saved or last re-snapshotted, and what gets published is exactly that snapshot, not the item's current state. Saving never fails on formulas: the checks are stored on the draft and enforced on publish. Collaborators are invited when they're added to the draft and can see it; editing the draft doesn't reset their acceptance. Draft edits and publishing lock the draft row (`PostingPublishing.LockDraft`, `FOR UPDATE`).
-- **`Notification`**: `UserId`, `Type` (CollaborationInvite/Accepted/Declined/CollaboratorLeft), `PostingId` (Cascade; only drafts are ever hard-deleted), `ActorId` (SetNull), `ReadAt`. Typed columns, and the frontend writes the text.
-- **Published postings are never hard-deleted.** `DELETE` makes a tombstone (status Deleted, content cleared, tags and pending stuff removed) so lineage and credits keep working. Only never-published drafts are really deleted.
+- **`Notification`**: `UserId`, `Type` (CollaborationInvite/Accepted/Declined/CollaboratorLeft, always sent; PostingLiked/PostingDownloaded/PostingCommented/CommentLiked/CommentReplied, governed by settings), `PostingId` (Cascade; only drafts are ever hard-deleted), `CommentId` (your comment it's about, Cascade), `ReplyId` (the new comment, for a single PostingCommented/CommentReplied, Cascade), `ActorId` (SetNull; the latest person for a summary), `Count` (>= 1; more than 1 is a summary), `ReadAt`. Typed columns, and the frontend writes the text.
+- **Published postings are never hard-deleted.** `DELETE` makes a tombstone (status Deleted, content cleared, tags, pending stuff, **all comments** and notification timers removed) so lineage and credits keep working. Only never-published drafts are really deleted.
+- **`Comment`**: `PostingId` (Cascade), `ParentId` (self, Cascade; null = top-level; nesting has no depth limit), `AuthorId` (SetNull: "Deleted user"), `Body` (plain text, max 5000, trimmed, not blank; null exactly when `DeletedAt` is set, `CK_Comments_Body`), cached `LikeCount` and `ReplyCount` (direct replies, placeholders included), `CreatedAt`, `EditedAt`, `DeletedAt`. `Posting` gained cached `CommentCount` (non-placeholder comments) and `CommentsEnabled` (default true).
+  - Comments exist only on **Active postings with comments on**: turning comments off hides every comment (reads are empty/404, writes are refused). Drafts and deleted postings have none.
+  - Deleting a comment with replies leaves a placeholder (no author, body or likes; its likes and timers are deleted). Without replies it's removed, and any placeholder above it left with no replies goes too, up the thread. Only the author edits or deletes; publishers can't delete others' comments (admins will, in phase 3).
+  - Write locking order (no deadlocks): the posting row `FOR UPDATE` first, then comment rows from child up. Likes lock only the comment.
+- **`CommentLike`**: unique `(UserId, CommentId)`, both Cascade; written like posting likes.
+- **Notification settings** on `User`: `PostNotifications` and `CommentNotifications` (`NotificationFrequency` Never/Sometimes/Often, stored as strings, default Sometimes) and `CollaborationNotifications` (default false: also hear about postings you're an accepted collaborator on, at your post frequency).
+- **`NotificationTimer`** (`ActivityNotifications.cs`): one per (user, type, subject), unique on `(UserId, Type, SubjectId)` where `SubjectId` = `CommentId ?? PostingId`. Fields `PostingId`, `CommentId`, `WindowEndsAt`, `PendingActorIds` (uuid[], distinct people).
+  - With no running window, activity is notified at once and starts a window (Sometimes 7 days, Often 1 day). During it, people are collected. At its end, a summary (`Count` = people, dated at the window end) is sent if anyone is pending and the next window starts; an empty window ends the timer, so the next activity is immediate again. Each type and subject has its own timer, and so does each recipient.
+  - Comment replies: Sometimes notifies the first 5 replies by others at once (whoever sends them), then uses the timer; Often notifies every reply at once. Comment likes use the timer.
+  - Posting events (like, first download, top-level comment) go to the publisher and to opted-in accepted collaborators. Replies go only to the parent comment's author; likes of a comment to its author. Your own actions never notify you.
+  - `ActivityNotifier` (scoped) runs after the action commits, in its own scope/DbContext, and never throws. Summaries are sent by `NotificationSweeper` (hosted service, every minute) and when a user reads their notifications (`NotificationTimers.FlushDue`). Timers whose owner switched to Never or turned off collaboration notifications are dropped. Time comes from the injected `TimeProvider`.
 
 ### Endpoints
 - `POST /api/postings` `{ kind, sourceId, description?, releaseNotes?, collaborators?: [usernames], requiredPackage?: { postingId, requirement } }` saves a draft posting (201, status Draft, version 1 pending, collaborators invited). `?publish=true` saves and publishes in one step with the publish checks; if any fails, nothing is saved (the transaction rolls back).
@@ -190,7 +201,7 @@ Code in `src/TTRPGMaker.Api/Community/`. Entities in `Domain/Entities/Postings.c
   - **409 `ExternalReferences`** (formulas referencing abilities not included) until `?acknowledgeWarnings=true`. Errors that depend on an outside reference count as warnings, not errors.
   - 409 `NothingToPublish` with no draft.
 - `DELETE /api/postings/{id}/draft` discards the draft (a never-published posting is deleted, otherwise only the pending version and uncredited collaborators go).
-- `PATCH /api/postings/{id}` `{ description }`. `POST` / `DELETE /api/postings/{id}/tags/{tagId}` add or remove one tag (ability postings only; 204, idempotent; create the tag with `POST /api/tags` first). `DELETE /api/postings/{id}` (tombstone).
+- `PATCH /api/postings/{id}` `{ description, commentsEnabled }`. `POST` / `DELETE /api/postings/{id}/tags/{tagId}` add or remove one tag (ability postings only; 204, idempotent; create the tag with `POST /api/tags` first). `DELETE /api/postings/{id}` (tombstone).
 - Reads are **`[AllowAnonymous]`**: `GET /api/postings?kind=` (required; `search`, `tags` (AND), `sort=Likes|Downloads|Published|Alphabetical|Trending` default Likes, `direction=Asc|Desc` default Desc (Asc for Alphabetical, ignored by Trending), `page`, `pageSize` ≤ 100; returns `{ items, page, pageSize, totalCount }`). Trending = likes + downloads in the last 7 days (`PostingQueries.TrendingWindow`).
   - `GET /api/postings/{id}` (drafts only for publisher/collaborators; `pendingVersion` and non-accepted collaborators only for them).
   - `GET .../versions`, `GET .../versions/{n}` (with `content`), `GET .../credits` (`{ users: [{ userId, username, credits: [{ role, postingId, postingName, postingStatus }] }], deletedUserCount }`: own publisher, then own collaborators, then upstream by username), `GET .../lineage` (direct parents and children), `GET .../collaborators`.
@@ -205,11 +216,16 @@ Code in `src/TTRPGMaker.Api/Community/`. Entities in `Domain/Entities/Postings.c
   - Name clash (ability in the target package, or one of your packages): 409 `NameConflict` (`conflictingAbilityId` / `conflictingPackageId`) until `?onNameConflict=Replace` or `?onNameConflict=Rename&name=...`.
   - Replace uses `AbilityInUse` / `PackageInUse` / `UsedInDefaultCharacters` + `?defaultCharacters=`.
   - Characters with a required/recommended package: 409 `PackageRequired` / `PackageRecommended` (`postingId`) until `?requiredPackage=Download` (latest version, 409 `RequiredPackageNameConflict` → `?requiredPackageName=`), `?requiredPackageId=` (one of yours), or `?requiredPackage=Skip` (Warn only). The character gets `PackageId`, and its instances get `SourceId` = the package's same-named abilities. Then it's recomputed.
-- Notifications: `GET /api/notifications?unreadOnly=` (newest 200), `GET .../unread-count`, `POST .../{id}/read`, `POST .../read-all`, `DELETE .../{id}`. Polled; no push yet.
+- Comments (`CommentsController`; reads `[AllowAnonymous]`, `likedByMe` null when signed out):
+  - `GET /api/postings/{id}/comments` (top-level; `sort=Newest|Oldest|Likes` default Newest; `page`, `pageSize`), `GET /api/comments/{id}`, `GET /api/comments/{id}/replies` (direct replies, oldest first, paged). `CommentResponse`: `id, postingId, parentId, author, isDeleted, body, likeCount, replyCount, createdAt, editedAt, likedByMe`.
+  - `POST /api/postings/{id}/comments` and `POST /api/comments/{id}/replies` `{ body }` (201). 409 `CommentsClosed` (posting not Active), `CommentsDisabled`, `CommentDeleted` (replying to a placeholder).
+  - `PUT /api/comments/{id}` `{ body }` (author only, sets `editedAt`), `DELETE /api/comments/{id}` (author only).
+  - `PUT` / `DELETE /api/comments/{id}/like` (idempotent, `{ liked, likeCount }`; 409 `CommentDeleted` on a placeholder).
+- Notifications: `GET /api/notifications?unreadOnly=` (newest 200; `commentId`, `replyId`, `count` included), `GET .../unread-count`, `POST .../{id}/read`, `POST .../read-all`, `DELETE .../{id}`. Polled; no push yet. Settings: `GET` / `PUT` (all three fields) / `PATCH /api/users/me/notification-settings` `{ postNotifications, commentNotifications, collaborationNotifications }`.
 
 ## What is NOT done (in rough build order)
 
-1. **Community, phase 2 and 3:** comments on postings, then reports and moderation (any user reports; admins review and remove; planned as an `IsAdmin` flag on users). Notifications are ready for more types. Search is plain ILike (no full-text/trigram yet).
+1. **Community, phase 3:** reports and moderation (any user reports postings and comments; admins review and remove; planned as an `IsAdmin` flag on users). Admins are the only ones besides the author who can delete comments. Search is plain ILike (no full-text/trigram yet).
 2. **Groups:** users create groups with GMs. GMs choose which package(s) are allowed (or all packages and abilities). Members add characters made from a default character of an allowed package, and reference the GM's hosted package rather than having their own copy. GM rules control how much members can change their characters/ability instances, whether they can add, delete or change package abilities, whether members can see each other's characters, and more. GMs can edit members' characters in the group. Character sharing (`CharacterShare`) fits in here.
 3. **Frontend** (React + Tailwind).
 4. Email confirmation by link.
@@ -221,7 +237,7 @@ dotnet ef migrations add <Name> --project src/TTRPGMaker.Data --startup-project 
 dotnet ef database update --project src/TTRPGMaker.Data --startup-project src/TTRPGMaker.Api
 ```
 
-When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `PostingDrafts`.
+When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `Comments`.
 
 ## Testing notes
 
@@ -230,8 +246,9 @@ When a new constraint could fail on existing rows, hand-edit the migration to ad
 - `tests/TTRPGMaker.Api.Tests`: API tests using `WebApplicationFactory<Program>` (`Program.cs` ends with `public partial class Program { }` for this).
   - `Infrastructure/ApiFactory`: runs the API in the Development environment, but swaps the DbContext to a **test database**. Its name is the dev connection string's database plus `_test`, or the full connection string in the `TTRPGMAKER_TEST_CONNECTION` environment variable. The name must end in `_test`, because every run **drops and re-migrates** it (`EnsureDeleted` + `Migrate`). The Postgres user needs CREATEDB, which the local one has.
   - `ApiClient` is one user (`NewUser()` registers a fresh one): `Get/Post/Put/Patch/Delete`, returning `ApiResponse` with `Expect(status)` (failures show the request and body), JSON access (`S`, `I`, `A`, `Names`, `Ordered()` for `"Name:displayOrder"`), `Code` for 409 codes, `RefreshCookie`. `NewClient(handleCookies: false)` plus `Cookie` replays cookies by hand.
+  - `Factory.Clock` (`TestClock`) replaces the API's `TimeProvider`: real time plus an offset that `Advance()` moves forward, to make notification timers run out. Only notification code reads it.
   - Every test registers its own users, so tests don't share data. All test classes are in one xunit collection (they share the factory), and the project turns off parallel collections.
-  - Files: `AuthTests` (register, login, refresh rotation, logout, account deletion), `DefaultCharacterTests`, `CharacterTests`, `ResolutionTests`, `AbilityTransferTests`, `CommunityTests`. `Factory.NewClient()` without registering is an anonymous client. Areas built before Claude Code (abilities, attributes, enum options, tags, packages) are only covered where later features touch them.
+  - Files: `AuthTests` (register, login, refresh rotation, logout, account deletion), `DefaultCharacterTests`, `CharacterTests`, `ResolutionTests`, `AbilityTransferTests`, `CommunityTests`, `CommentTests` (comments, settings, notification timers). `Factory.NewClient()` without registering is an anonymous client. Areas built before Claude Code (abilities, attributes, enum options, tags, packages) are only covered where later features touch them.
 - New features get API tests in this project. Manual testing in Postman against `http://localhost:5063` still works: set the Body type to raw JSON, or you get a 415. The dev database must be migrated first.
 
 ## Original-handoff items that changed

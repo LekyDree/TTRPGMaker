@@ -24,6 +24,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
     private string? _connectionString;
 
+    /// <summary>The API's clock (used by notification timers). Tests move it forward.</summary>
+    public TestClock Clock { get; } = new();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         // Loads appsettings.Development.json (JWT settings, connection string) like `dotnet run`.
@@ -36,6 +39,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             var registered = services.Single(d => d.ServiceType == typeof(DbContextOptions<TTRPGMakerDbContext>));
             services.Remove(registered);
             services.AddDbContext<TTRPGMakerDbContext>(options => options.UseNpgsql(_connectionString));
+
+            services.Remove(services.Single(d => d.ServiceType == typeof(TimeProvider)));
+            services.AddSingleton<TimeProvider>(Clock);
         });
     }
 

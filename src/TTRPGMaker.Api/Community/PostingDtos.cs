@@ -42,6 +42,15 @@ public record UpdateDraftRequest(
     [property: JsonRequired] string? ReleaseNotes,
     [property: JsonRequired] RequiredPackageRequest? RequiredPackage);
 
+/// <summary>A comment's text (plain text, up to 5000 characters, not blank). Used to post, reply and edit.</summary>
+public record CommentBodyRequest([property: JsonRequired] string Body);
+
+/// <summary>PUT .../notification-settings: all three fields.</summary>
+public record NotificationSettingsRequest(
+    [property: JsonRequired] NotificationFrequency PostNotifications,
+    [property: JsonRequired] NotificationFrequency CommentNotifications,
+    [property: JsonRequired] bool CollaborationNotifications);
+
 /// <summary>Version defaults to the latest. PackageId is for abilities only: the package to download into (null = your library).</summary>
 public record DownloadRequest(int? Version = null, Guid? PackageId = null);
 
@@ -54,6 +63,14 @@ public enum PostingSort
     Published,
     Alphabetical,
     Trending
+}
+
+/// <summary>How top-level comments are ordered. Replies are always oldest first.</summary>
+public enum CommentSort
+{
+    Newest,
+    Oldest,
+    Likes
 }
 
 public enum SortDirection
@@ -125,6 +142,8 @@ public record PostingSummary(
     UserRef? Publisher,
     int LikeCount,
     int DownloadCount,
+    int CommentCount,
+    bool CommentsEnabled,
     DateTimeOffset CreatedAt,
     DateTimeOffset? PublishedAt,
     DateTimeOffset? LastVersionAt,
@@ -147,6 +166,8 @@ public record PostingResponse(
     UserRef? Publisher,
     int LikeCount,
     int DownloadCount,
+    int CommentCount,
+    bool CommentsEnabled,
     DateTimeOffset CreatedAt,
     DateTimeOffset? PublishedAt,
     DateTimeOffset? LastVersionAt,
@@ -177,14 +198,49 @@ public record ProfileResponse(Guid Id, string Username, DateTimeOffset CreatedAt
 
 public record CollaborationInvite(Guid PostingId, PostingKind Kind, string Name, UserRef? Publisher, CollaboratorStatus Status, DateTimeOffset InvitedAt);
 
+/// <summary>
+/// CommentId is your comment it's about (CommentLiked, CommentReplied);
+/// ReplyId is the new comment (single PostingCommented, CommentReplied).
+/// Count is how many people it covers (more than 1 for a summary; Actor is
+/// then the latest of them).
+/// </summary>
 public record NotificationResponse(
     Guid Id,
     NotificationType Type,
     Guid? PostingId,
     string? PostingName,
+    Guid? CommentId,
+    Guid? ReplyId,
     UserRef? Actor,
+    int Count,
     DateTimeOffset CreatedAt,
     DateTimeOffset? ReadAt);
+
+public record NotificationSettingsResponse(
+    NotificationFrequency PostNotifications,
+    NotificationFrequency CommentNotifications,
+    bool CollaborationNotifications);
+
+/// <summary>
+/// A comment. A deleted placeholder (IsDeleted) has no author or body. A null
+/// author on a comment that isn't deleted means the author's account was
+/// deleted ("Deleted user"). LikedByMe is null when not signed in.
+/// ReplyCount counts direct replies, placeholders included.
+/// </summary>
+public record CommentResponse(
+    Guid Id,
+    Guid PostingId,
+    Guid? ParentId,
+    UserRef? Author,
+    bool IsDeleted,
+    string? Body,
+    int LikeCount,
+    int ReplyCount,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? EditedAt,
+    bool? LikedByMe);
+
+public record CommentPage(List<CommentResponse> Items, int Page, int PageSize, int TotalCount);
 
 /// <summary>A 400/409 body for publishing problems: formula errors (400), outside references (409 ExternalReferences) or pending collaborators (409 CollaboratorsPending).</summary>
 public record PublishProblemResponse(

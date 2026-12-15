@@ -36,6 +36,7 @@ public class PostingConfiguration : IEntityTypeConfiguration<Posting>
         {
             t.HasCheckConstraint("CK_Postings_LikeCount", "\"LikeCount\" >= 0");
             t.HasCheckConstraint("CK_Postings_DownloadCount", "\"DownloadCount\" >= 0");
+            t.HasCheckConstraint("CK_Postings_CommentCount", "\"CommentCount\" >= 0");
         });
     }
 }
@@ -229,5 +230,110 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
             .WithMany()
             .HasForeignKey(n => n.ActorId)
             .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(n => n.Comment)
+            .WithMany()
+            .HasForeignKey(n => n.CommentId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(n => n.Reply)
+            .WithMany()
+            .HasForeignKey(n => n.ReplyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.ToTable(t => t.HasCheckConstraint("CK_Notifications_Count", "\"Count\" >= 1"));
+    }
+}
+
+public class CommentConfiguration : IEntityTypeConfiguration<Comment>
+{
+    public void Configure(EntityTypeBuilder<Comment> builder)
+    {
+        builder.HasKey(c => c.Id);
+        builder.Property(c => c.Id).HasDefaultValueSql("gen_random_uuid()");
+        builder.Property(c => c.Body).HasMaxLength(5000);
+        builder.Property(c => c.CreatedAt).HasDefaultValueSql("now()");
+
+        // Each level of a thread is listed (and sorted) on its own.
+        builder.HasIndex(c => new { c.PostingId, c.ParentId, c.CreatedAt });
+        builder.HasIndex(c => new { c.PostingId, c.ParentId, c.LikeCount });
+        builder.HasIndex(c => c.ParentId);
+        builder.HasIndex(c => c.AuthorId);
+
+        builder.HasOne(c => c.Posting)
+            .WithMany(p => p.Comments)
+            .HasForeignKey(c => c.PostingId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Replies go with their parent (used when a posting's comments are all deleted).
+        builder.HasOne(c => c.Parent)
+            .WithMany(c => c.Replies)
+            .HasForeignKey(c => c.ParentId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // A deleted account's comments stay, shown as "Deleted user".
+        builder.HasOne(c => c.Author)
+            .WithMany()
+            .HasForeignKey(c => c.AuthorId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.ToTable(t =>
+        {
+            t.HasCheckConstraint("CK_Comments_LikeCount", "\"LikeCount\" >= 0");
+            t.HasCheckConstraint("CK_Comments_ReplyCount", "\"ReplyCount\" >= 0");
+            // A live comment has a body; a deleted placeholder has none.
+            t.HasCheckConstraint("CK_Comments_Body", "(\"DeletedAt\" IS NULL) = (\"Body\" IS NOT NULL)");
+        });
+    }
+}
+
+public class CommentLikeConfiguration : IEntityTypeConfiguration<CommentLike>
+{
+    public void Configure(EntityTypeBuilder<CommentLike> builder)
+    {
+        builder.HasKey(l => l.Id);
+        builder.Property(l => l.Id).HasDefaultValueSql("gen_random_uuid()");
+        builder.Property(l => l.CreatedAt).HasDefaultValueSql("now()");
+
+        builder.HasIndex(l => new { l.UserId, l.CommentId }).IsUnique();
+        builder.HasIndex(l => l.CommentId);
+
+        builder.HasOne(l => l.User)
+            .WithMany()
+            .HasForeignKey(l => l.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(l => l.Comment)
+            .WithMany()
+            .HasForeignKey(l => l.CommentId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class NotificationTimerConfiguration : IEntityTypeConfiguration<NotificationTimer>
+{
+    public void Configure(EntityTypeBuilder<NotificationTimer> builder)
+    {
+        builder.HasKey(t => t.Id);
+        builder.Property(t => t.Id).HasDefaultValueSql("gen_random_uuid()");
+        builder.Property(t => t.Type).HasConversion<string>().HasMaxLength(40);
+
+        builder.HasIndex(t => new { t.UserId, t.Type, t.SubjectId }).IsUnique();
+        builder.HasIndex(t => t.WindowEndsAt);
+
+        builder.HasOne(t => t.User)
+            .WithMany()
+            .HasForeignKey(t => t.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(t => t.Posting)
+            .WithMany()
+            .HasForeignKey(t => t.PostingId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(t => t.Comment)
+            .WithMany()
+            .HasForeignKey(t => t.CommentId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

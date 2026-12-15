@@ -60,5 +60,41 @@ public enum NotificationType
     CollaborationDeclined,
 
     /// <summary>The actor removed themself as a collaborator on your posting.</summary>
-    CollaboratorLeft
+    CollaboratorLeft,
+
+    // The activity types below can be summaries: Count people did it since the
+    // last notification of the same type about the same posting or comment
+    // (Actor is then the latest of them). See NotificationFrequency.
+
+    /// <summary>People liked a posting you published (or collaborated on).</summary>
+    PostingLiked,
+
+    /// <summary>People downloaded a posting you published (or collaborated on).</summary>
+    PostingDownloaded,
+
+    /// <summary>People commented (top-level) on a posting you published (or collaborated on).</summary>
+    PostingCommented,
+
+    /// <summary>People liked your comment.</summary>
+    CommentLiked,
+
+    /// <summary>People replied directly to your comment.</summary>
+    CommentReplied
+}
+
+/// <summary>
+/// How often a user hears about activity on their postings or comments.
+/// Never: not at all. Sometimes: the first like/download/comment/reply is
+/// notified at once and starts a one-week timer; anything during the week
+/// is sent as one summary when it ends, which starts the next week; a week
+/// with nothing in it lets the next one through at once. Often: the same
+/// with a one-day timer. For replies to comments, Sometimes notifies the
+/// first five replies at once before the timer starts, and Often notifies
+/// every reply at once.
+/// </summary>
+public enum NotificationFrequency
+{
+    Never,
+    Sometimes,
+    Often
 }

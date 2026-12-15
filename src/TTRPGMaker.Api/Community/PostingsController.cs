@@ -622,9 +622,13 @@ public class PostingsController : ControllerBase
 
     // ----- Edit and delete -----
 
-    private static readonly string[] PatchableFields = { "description" };
+    private static readonly string[] PatchableFields = { "description", "commentsEnabled" };
 
-    /// <summary>Edits the listing: { "description": ... } (null clears it).</summary>
+    /// <summary>
+    /// Edits the listing: { "description": ... } (null clears it) and
+    /// { "commentsEnabled": bool } (off hides every comment and stops new ones;
+    /// turning it back on shows them again).
+    /// </summary>
     [HttpPatch("{id:guid}")]
     public async Task<ActionResult<PostingResponse>> Patch(Guid id, JsonElement body)
     {
@@ -655,6 +659,16 @@ public class PostingsController : ControllerBase
             }
 
             posting.Description = Blank(description);
+        }
+
+        if (patch.Has("commentsEnabled"))
+        {
+            if (!patch.TryGetBool("commentsEnabled", out var enabled, out var error))
+            {
+                return BadRequest(error);
+            }
+
+            posting.CommentsEnabled = enabled;
         }
 
         try
@@ -737,7 +751,8 @@ public class PostingsController : ControllerBase
     /// <summary>
     /// Deletes a posting. A draft is deleted outright. A published posting
     /// becomes a tombstone: it leaves browse and can't be liked or downloaded,
-    /// its versions' content is removed, but its name, credits and lineage stay.
+    /// its versions' content and all its comments are removed, but its name,
+    /// credits and lineage stay.
     /// Copies people already downloaded are theirs and aren't touched.
     /// </summary>
     [HttpDelete("{id:guid}")]
@@ -757,6 +772,15 @@ public class PostingsController : ControllerBase
         }
 
         await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        // The status changes first: that locks the posting row, which comment
+        // writes also lock, so no comment can slip in after the delete below.
+        await _db.Postings.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.Status, PostingStatus.Deleted)
+            .SetProperty(p => p.DeletedAt, DateTimeOffset.UtcNow)
+            .SetProperty(p => p.CommentCount, 0));
+        await _db.Comments.Where(c => c.PostingId == id).ExecuteDeleteAsync();
+        await _db.NotificationTimers.Where(t => t.PostingId == id).ExecuteDeleteAsync();
         await _db.PostingVersions.Where(v => v.PostingId == id && v.PublishedAt == null).ExecuteDeleteAsync();
         await _db.PostingVersions.Where(v => v.PostingId == id).ExecuteUpdateAsync(s => s
             .SetProperty(v => v.Content, (string?)null)
@@ -765,9 +789,6 @@ public class PostingsController : ControllerBase
         await _db.PostingCollaborators
             .Where(c => c.PostingId == id && c.Status != CollaboratorStatus.Accepted)
             .ExecuteDeleteAsync();
-        await _db.Postings.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
-            .SetProperty(p => p.Status, PostingStatus.Deleted)
-            .SetProperty(p => p.DeletedAt, DateTimeOffset.UtcNow));
         await transaction.CommitAsync();
         return NoContent();
     }

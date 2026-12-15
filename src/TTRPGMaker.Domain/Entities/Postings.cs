@@ -44,6 +44,12 @@ public class Posting
 
     public int DownloadCount { get; set; }
 
+    /// <summary>Comments that aren't deleted placeholders.</summary>
+    public int CommentCount { get; set; }
+
+    /// <summary>When false, the publisher has turned comments off: all of them are hidden and none can be added.</summary>
+    public bool CommentsEnabled { get; set; } = true;
+
     public DateTimeOffset CreatedAt { get; set; }
 
     /// <summary>When version 1 was published. Null while a draft.</summary>
@@ -64,6 +70,8 @@ public class Posting
 
     /// <summary>Search tags. Only ability postings have them; they become the ability's tags when downloaded.</summary>
     public ICollection<PostingTag> Tags { get; set; } = new List<PostingTag>();
+
+    public ICollection<Comment> Comments { get; set; } = new List<Comment>();
 }
 
 /// <summary>
@@ -258,11 +266,113 @@ public class Notification
     public Guid? PostingId { get; set; }
     public Posting? Posting { get; set; }
 
-    /// <summary>The user who caused it. Null if their account has been deleted.</summary>
+    /// <summary>
+    /// For CommentLiked / CommentReplied: your comment it's about. Deleted
+    /// with the comment.
+    /// </summary>
+    public Guid? CommentId { get; set; }
+    public Comment? Comment { get; set; }
+
+    /// <summary>
+    /// For a single (not summary) PostingCommented / CommentReplied: the new
+    /// comment. Deleted with it.
+    /// </summary>
+    public Guid? ReplyId { get; set; }
+    public Comment? Reply { get; set; }
+
+    /// <summary>The user who caused it (the latest one, for a summary). Null if their account has been deleted.</summary>
     public Guid? ActorId { get; set; }
     public User? Actor { get; set; }
+
+    /// <summary>How many people it covers: 1, or more for a summary.</summary>
+    public int Count { get; set; } = 1;
 
     public DateTimeOffset CreatedAt { get; set; }
 
     public DateTimeOffset? ReadAt { get; set; }
+}
+
+/// <summary>
+/// A comment on a live posting, or a reply to another comment (nested to any
+/// depth). Deleting a comment that has replies leaves a placeholder (Body,
+/// author and DeletedAt cleared/set) so the thread stays intact; placeholders
+/// with no replies left are removed. All of a posting's comments are deleted
+/// when the posting is.
+/// </summary>
+public class Comment
+{
+    public Guid Id { get; set; }
+
+    public Guid PostingId { get; set; }
+    public Posting Posting { get; set; } = null!;
+
+    /// <summary>The comment this replies to; null for a top-level comment.</summary>
+    public Guid? ParentId { get; set; }
+    public Comment? Parent { get; set; }
+
+    /// <summary>Null if the author's account was deleted ("Deleted user") or the comment is a deleted placeholder.</summary>
+    public Guid? AuthorId { get; set; }
+    public User? Author { get; set; }
+
+    /// <summary>Plain text. Null once deleted.</summary>
+    public string? Body { get; set; }
+
+    public int LikeCount { get; set; }
+
+    /// <summary>Direct replies, placeholders included.</summary>
+    public int ReplyCount { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset? EditedAt { get; set; }
+
+    /// <summary>Set when the author deleted it but replies keep it as a placeholder.</summary>
+    public DateTimeOffset? DeletedAt { get; set; }
+
+    public ICollection<Comment> Replies { get; set; } = new List<Comment>();
+}
+
+/// <summary>A user's like of a comment. One per (user, comment).</summary>
+public class CommentLike
+{
+    public Guid Id { get; set; }
+
+    public Guid UserId { get; set; }
+    public User User { get; set; } = null!;
+
+    public Guid CommentId { get; set; }
+    public Comment Comment { get; set; } = null!;
+
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+/// <summary>
+/// The notification timer for one user, one activity type and one subject
+/// (a posting, or a comment). While WindowEndsAt is in the future, activity
+/// is collected in PendingActorIds (distinct people) instead of notified;
+/// when the window ends, a summary goes out if anyone is pending and the
+/// next window starts. See <see cref="NotificationFrequency"/>.
+/// </summary>
+public class NotificationTimer
+{
+    public Guid Id { get; set; }
+
+    public Guid UserId { get; set; }
+    public User User { get; set; } = null!;
+
+    public NotificationType Type { get; set; }
+
+    public Guid PostingId { get; set; }
+    public Posting Posting { get; set; } = null!;
+
+    /// <summary>Set for comment activity (CommentLiked, CommentReplied).</summary>
+    public Guid? CommentId { get; set; }
+    public Comment? Comment { get; set; }
+
+    /// <summary>CommentId if set, otherwise PostingId: what the timer is unique on.</summary>
+    public Guid SubjectId { get; set; }
+
+    public DateTimeOffset WindowEndsAt { get; set; }
+
+    public List<Guid> PendingActorIds { get; set; } = new();
 }

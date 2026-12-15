@@ -18,10 +18,12 @@ namespace TTRPGMaker.Api.Community;
 public class PostingLikesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ActivityNotifier _notifier;
 
-    public PostingLikesController(TTRPGMakerDbContext db)
+    public PostingLikesController(TTRPGMakerDbContext db, ActivityNotifier notifier)
     {
         _db = db;
+        _notifier = notifier;
     }
 
     [HttpPut]
@@ -42,6 +44,11 @@ public class PostingLikesController : ControllerBase
         }
 
         await transaction.CommitAsync();
+        if (added > 0)
+        {
+            await _notifier.PostingActivity(NotificationType.PostingLiked, id, userId);
+        }
+
         return await Result(id, true);
     }
 

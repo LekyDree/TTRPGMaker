@@ -103,7 +103,7 @@ public static class PostingQueries
         return new PostingResponse(
             posting.Id, posting.Kind, posting.Status, posting.Name, posting.Description,
             posting.Publisher is { } u ? new UserRef(u.Id, u.Username) : null,
-            posting.LikeCount, posting.DownloadCount,
+            posting.LikeCount, posting.DownloadCount, posting.CommentCount, posting.CommentsEnabled,
             posting.CreatedAt, posting.PublishedAt, posting.LastVersionAt, posting.DeletedAt,
             latest is null ? null : ToSummary(latest),
             pending is null ? null : ToSummary(pending),
@@ -149,7 +149,7 @@ public static class PostingQueries
             {
                 p.Id, p.Kind, p.Status, p.Name, p.Description,
                 PublisherId = (Guid?)p.Publisher!.Id, PublisherName = p.Publisher!.Username,
-                p.LikeCount, p.DownloadCount, p.CreatedAt, p.PublishedAt, p.LastVersionAt,
+                p.LikeCount, p.DownloadCount, p.CommentCount, p.CommentsEnabled, p.CreatedAt, p.PublishedAt, p.LastVersionAt,
                 LatestVersion = p.Versions.Where(v => v.PublishedAt != null).Max(v => (int?)v.VersionNumber),
                 Tags = p.Tags.Select(t => t.Tag.Name).ToList(),
                 Liked = userId != null && p.Likes.Any(l => l.UserId == userId),
@@ -160,7 +160,7 @@ public static class PostingQueries
         var items = rows.Select(r => new PostingSummary(
             r.Id, r.Kind, r.Status, r.Name, r.Description,
             r.PublisherId is { } pid ? new UserRef(pid, r.PublisherName) : null,
-            r.LikeCount, r.DownloadCount, r.CreatedAt, r.PublishedAt, r.LastVersionAt, r.LatestVersion,
+            r.LikeCount, r.DownloadCount, r.CommentCount, r.CommentsEnabled, r.CreatedAt, r.PublishedAt, r.LastVersionAt, r.LatestVersion,
             r.Tags.OrderBy(n => n, StringComparer.Ordinal).ToList(),
             userId is null ? null : r.Liked)).ToList();
 
