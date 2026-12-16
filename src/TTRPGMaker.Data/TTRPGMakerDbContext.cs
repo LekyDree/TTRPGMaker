@@ -54,6 +54,12 @@ public class TTRPGMakerDbContext : DbContext
     public DbSet<Suspension> Suspensions => Set<Suspension>();
     public DbSet<ModerationAction> ModerationActions => Set<ModerationAction>();
 
+    public DbSet<Group> Groups => Set<Group>();
+    public DbSet<GroupMember> GroupMembers => Set<GroupMember>();
+    public DbSet<PlayerRole> PlayerRoles => Set<PlayerRole>();
+    public DbSet<GroupInvite> GroupInvites => Set<GroupInvite>();
+    public DbSet<GroupInviteCode> GroupInviteCodes => Set<GroupInviteCode>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         // Finds every IEntityTypeConfiguration<T> class in this assembly

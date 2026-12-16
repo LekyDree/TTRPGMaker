@@ -108,7 +108,21 @@ public enum NotificationType
     SuspensionLifted,
 
     /// <summary>An admin reset your username to a random one; you can choose a new one.</summary>
-    UsernameReset
+    UsernameReset,
+
+    // Group notifications: always sent. GroupId says which group.
+
+    /// <summary>The actor (a GM) invited you to the group.</summary>
+    GroupInvite,
+
+    /// <summary>A GM removed you from the group.</summary>
+    GroupKicked,
+
+    /// <summary>Your role changed (Player/GM, or your player role).</summary>
+    GroupRoleChanged,
+
+    /// <summary>You are now the group's owner (transferred to you, or inherited when the owner deleted their account).</summary>
+    GroupOwnershipTransferred
 }
 
 /// <summary>

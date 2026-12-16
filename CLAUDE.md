@@ -40,6 +40,7 @@ src/
     Characters/         characters, ability/attribute instances, CharacterResolution
     Community/          postings, versions, downloads, likes, collaborators, credits, comments, notifications (+ timers), profiles
     Moderation/         reports, appeals, suspensions, admin endpoints, ModerationService, the admin command
+    Groups/             groups, members, player roles, invites and join codes (GroupAccess holds the shared logic)
     Common/             FieldValidation, DbErrors, EmailAddresses, ConflictResponse
 tests/TTRPGMaker.Tests/     xunit unit tests (formula engine, resolution engine), no database
 tests/TTRPGMaker.Api.Tests/ xunit API tests: the real API in memory against a test database
@@ -55,7 +56,7 @@ Entity classes: `AttributeDefinition` / `AttributeInstance` (NOT `Attribute`, wh
 - **Default characters live in packages.** A package has one or more `DefaultCharacter` templates, each with categories and starting abilities. `DefaultCharacterAbility.AbilityId` is a **Cascade** FK: deleting an ability removes it from default characters.
 - **Attribute types:** Number, String, Boolean, Enum. Enum options are separate tables (`EnumOptions` for definitions, `EnumInstanceOptions` for instances, which the character owner can edit independently).
 - **Formulas can produce any of the four types.** A formula fully determines its attribute's value: no manual editing when one is present. `AttributeInstance.Value` holds the current value (user-edited, or the last computed result when a formula exists).
-- **Character sharing:** `CharacterShare` join table, `View` / `Edit` permission. No endpoints yet: sharing will come with **groups** (see the NOT-done list).
+- **Character sharing:** `CharacterShare` join table, `View` / `Edit` permission. No endpoints, and none planned outside groups: inside groups, sharing is the per-character edit setting (groups phase 3).
 - No PDF export planned.
 
 ### Ownership
@@ -222,7 +223,7 @@ Code in `src/TTRPGMaker.Api/Community/`. Entities in `Domain/Entities/Postings.c
   - `POST /api/postings/{id}/comments` and `POST /api/comments/{id}/replies` `{ body }` (201). 409 `CommentsClosed` (posting not Active), `CommentsDisabled`, `CommentDeleted` (replying to a placeholder).
   - `PUT /api/comments/{id}` `{ body }` (author only, sets `editedAt`), `DELETE /api/comments/{id}` (author only).
   - `PUT` / `DELETE /api/comments/{id}/like` (idempotent, `{ liked, likeCount }`; 409 `CommentDeleted` on a placeholder).
-- Notifications: `GET /api/notifications?unreadOnly=` (newest 200; `commentId`, `replyId`, `count`, and for moderation `note`, `suspensionId`, `appealId` included), `GET .../unread-count`, `POST .../{id}/read`, `POST .../read-all`, `DELETE .../{id}`. Polled; no push yet. Settings: `GET` / `PUT` (all three fields) / `PATCH /api/users/me/notification-settings` `{ postNotifications, commentNotifications, collaborationNotifications }`.
+- Notifications: `GET /api/notifications?unreadOnly=` (newest 200; `commentId`, `replyId`, `count`, for moderation `note`, `suspensionId`, `appealId`, and for groups `groupId`, `groupName`), `GET .../unread-count`, `POST .../{id}/read`, `POST .../read-all`, `DELETE .../{id}`. Polled; no push yet. Settings: `GET` / `PUT` (all three fields) / `PATCH /api/users/me/notification-settings` `{ postNotifications, commentNotifications, collaborationNotifications }`.
 
 ## Moderation (done and tested, community phase 3)
 
@@ -264,9 +265,48 @@ Code in `src/TTRPGMaker.Api/Moderation/`. Entities in `Domain/Entities/Moderatio
   - `POST users/{id}/suspensions` `{ kind, note? }` (201), `POST suspensions/{id}/lift` `{ note? }` (409 `NotActive`), `POST users/{id}/reset-username` `{ note? }`.
   - `GET appeals?status=` (default Pending, oldest first, paged), `GET appeals/{id}` (the appeal with the item view, or for a suspension the user view), `POST appeals/{id}/approve`, `POST appeals/{id}/deny` `{ note? }`.
 
+## Groups (phase 1 of 5 done and tested: groups and membership)
+
+Code in `src/TTRPGMaker.Api/Groups/`. Entities in `Domain/Entities/Groups.cs`, enums in `Domain/GroupEnums.cs`, configs in `Data/Configurations/GroupConfigurations.cs`. Migration `Groups`.
+
+Groups are **always private**: never listed, searched or reported. A group you aren't an active member of is a 404. Groups will hold packages and characters (not single abilities); phases 2 to 5 are below in the NOT-done list.
+
+### Schema
+- **`Group`**: `Name` (max 100, not unique), `Description` (max 2000), `OwnerId` (SetNull; null = orphaned), `CreatedAt`, `OrphanedAt`.
+- **`GroupMember`**: unique `(GroupId, UserId)`, `Status` Active/Left/Kicked (rows are kept, so rejoining restores the player role), `Role` Player/Gm, `PlayerRoleId` (SetNull; kept while a GM; null is read as the default role), `GmSince` (set exactly when `Role` is Gm, `CK_GroupMembers_GmSince`; decides inheritance), `JoinedAt` (last join), `LeftAt`, `KickedAt`.
+- **`PlayerRole`**: `Name` (max 50, unique per group, case-sensitive), `IsDefault` (exactly one per group, partial unique index; created as "Player"; renameable, not deletable).
+- **`GroupInvite`** (by username): `UserId`, `InvitedById` (SetNull), `Status` Pending/Accepted/Declined/Canceled, `CreatedAt`, `RespondedAt`. At most one pending per `(GroupId, UserId)`. These don't expire.
+- **`GroupInviteCode`**: `Code` (10 characters from an unambiguous upper-case alphabet, unique; input is trimmed and upper-cased), `CreatedById`, `CreatedAt`, `ExpiresAt` (+24 hours). Multi-use. Revoking deletes the row. An invite link is the frontend URL with the code in it.
+- `Notification.GroupId` (Cascade). Types GroupInvite, GroupKicked, GroupRoleChanged (Player/GM or player role), GroupOwnershipTransferred. Always sent; `actor` is the GM/owner who did it (null when inherited).
+- Group timestamps come from the injected `TimeProvider` (code expiry is tested with `Factory.Clock.Advance`).
+
+### Rules
+- The creator is the owner and a GM; the group gets its default "Player" role.
+- **Owner only:** Player <-> GM changes (not on themself: the owner is always a GM), transferring ownership, kicking GMs, deleting the group. Transfer: the old owner becomes a Player (with their kept player role), the new owner becomes a GM if they weren't.
+- **Any GM:** renaming the group (PUT/PATCH), player roles (create, rename, delete; deleting moves its holders to the default role and notifies the active players), giving players a player role (409 `NotAPlayer` for GMs), invites and codes, kicking players.
+- 403 `NotGm` / `NotOwner` (ConflictResponse body) when a member lacks the role. In an orphaned group, owner-only actions are always `NotOwner`.
+- **Joining** (`GroupAccess.Join`): new members are Players with the default role. Rejoining after leaving or being kicked restores the membership row as a **Player** (a former GM is not a GM again) with their old player role. Joining cancels their other pending username invites to the group.
+- **Kicking:** can't kick yourself (400, use leave) or the owner (409 `CantKickOwner`). Invites and codes created **before** the kick don't work for that user (409 `KickedSinceInvite`); new ones do. Leaving voluntarily doesn't invalidate anything.
+- **Leaving:** anyone but the owner (409 `OwnerCantLeave`).
+- **Account deletion** (`GroupAccess.HandOver` / `DeleteAbandoned`, called from `UsersController.Delete`): each group the user owns passes to the active GM with the earliest `GmSince` (notified), or is **orphaned** (`OwnerId` null, `OrphanedAt` set) if there's no other GM. An orphaned group works as before (`isOrphaned` in group responses and previews lets the frontend show the warning) but nobody can do owner things. An orphaned group with no active members left is deleted (checked on leave and on account deletion).
+- Every membership/role write runs in a transaction and locks the group row first (`GroupAccess.Lock`, `FOR UPDATE`).
+- Limits: 50 player roles, 20 unexpired codes per group.
+
+### Endpoints
+- `GET /api/groups` (yours, by name), `POST /api/groups` `{ name, description? }` (201), `GET` / `PUT` / `PATCH` / `DELETE /api/groups/{id}`, `POST /api/groups/{id}/transfer-ownership` `{ userId }`. `GroupResponse`: `id, name, description, owner, isOrphaned, orphanedAt, createdAt, memberCount, me { role, playerRole (null for GMs), isOwner, joinedAt }`.
+- `GET /api/groups/{id}/members` (owner, then GMs by `gmSince`, then players by username), `GET .../members/{userId}`, `PUT .../members/{userId}/role` `{ role }`, `PUT .../members/{userId}/player-role` `{ playerRoleId }`, `DELETE .../members/{userId}` (kick), `DELETE .../members/me` (leave).
+- `GET` / `POST /api/groups/{id}/player-roles` (`{ name }`), `GET` / `PUT` (`{ name }`) / `DELETE .../player-roles/{roleId}` (409 `DefaultRole`). Responses include `isDefault` and `playerCount`.
+- Username invites: `GET` / `POST /api/groups/{id}/invites` (`{ username }`; 400 unknown user, 409 `AlreadyMember` / `AlreadyInvited`), `DELETE .../invites/{inviteId}` (cancel; removes the invite notification). `GET /api/users/me/group-invites` (pending, newest first), `GET /api/group-invites/{id}`, `POST /api/group-invites/{id}/accept` (returns the group; 409 `InviteClosed` / `KickedSinceInvite`), `POST .../decline` (409 `InviteClosed` unless pending or already declined).
+- Codes: `GET` / `POST /api/groups/{id}/invite-codes` (unexpired, newest first; 201), `DELETE .../invite-codes/{codeId}` (revoke, idempotent). `GET /api/invite-codes/{code}` (any signed-in user: `{ code, group (preview), expiresAt, alreadyMember }`; 404 unknown/expired; 409 `KickedSinceInvite`), `POST /api/invite-codes/{code}/accept` (joins; already a member is fine). Declining a code needs no request.
+
 ## What is NOT done (in rough build order)
 
-1. **Groups:** users create groups with GMs. GMs choose which package(s) are allowed (or all packages and abilities). Members add characters made from a default character of an allowed package, and reference the GM's hosted package rather than having their own copy. GM rules control how much members can change their characters/ability instances, whether they can add, delete or change package abilities, whether members can see each other's characters, and more. GMs can edit members' characters in the group. Character sharing (`CharacterShare`) fits in here.
+1. **Groups, phases 2 to 5.** The developer answers each phase's open questions when it starts; ask before coding. Decided so far:
+   - **Phase 2, group packages:** packages (not single abilities) are added to a group and owned by whoever added them; group characters made from their default characters reference that package's `PackageId`. The **Player Selection Pattern** (PSP: applies to no one / all players / chosen player roles / individual players, plus a "new players" toggle that turns on automatically when a setting goes from affecting nobody to affecting some individuals; GMs are never affected and see everything) controls visibility of packages, package abilities and default characters (all visible by default; abilities in a default character must be at least as visible as it), who can add packages (default no), use packages (default everyone; nobody can use what's hidden from them), add abilities to packages (default no; players can always edit/delete abilities they added), modify package abilities (default no) and delete them (default no). GMs can change packages in any way. Also planned with this phase: **allow deleting a package that characters use**, outside groups too (today it's a 409).
+   - **Phase 3, group characters:** character limit per player (None / n / unlimited, PSP, default unlimited; GMs unlimited); add custom abilities (PSP, default no; covers new abilities on a character, abilities from outside packages, and copying/moving characters in); toggles for players seeing other players' characters (names and list info) and full sheets; editing own attribute values (PSP, default yes); "only attribute values" (PSP); editing anything else on abilities and attributes (one PSP, default no); deleting abilities that came from the default character (PSP, default no; other abilities can always be deleted unless "only values" is on); GMs can hide their own characters (PSP; default hidden from all players); per-character "who else can edit" (PSP set by the character's owner, default nobody); GMs can edit and delete any character unless the owner-only **protection toggle** is on (then nobody, owner included, changes other users' characters; turning it off notifies everyone); a character's owner can transfer it to another member. Players who leave keep their characters and packages in the group (no access until they rejoin). When a user deletes their account, their group characters and packages pass to the group owner.
+   - **Phase 4, blocked abilities:** when a package is deleted or a player loses permission to use it, ability instances from it become **blocked**: kept in a "Blocked" section of the sheet so a GM or a permission change can restore them, not editable at all (values included), and invisible to formulas (like ghosts: a formula referencing one sees nothing). GMs can unblock.
+   - **Phase 5, later:** copy and move characters and packages into and out of groups (a package leaves only via its owner; hidden abilities and default characters don't copy; moving a character in needs the custom-abilities permission), refreshing/auto-updating ability instances from changed definitions (default auto-update, PSP), and showing chosen attribute values or text on characters in list views.
+   - Deleting a group deletes all its characters and packages.
 2. **Frontend** (React + Tailwind).
 3. Email confirmation by link.
 4. Search is plain ILike (no full-text/trigram yet).
@@ -278,7 +318,7 @@ dotnet ef migrations add <Name> --project src/TTRPGMaker.Data --startup-project 
 dotnet ef database update --project src/TTRPGMaker.Data --startup-project src/TTRPGMaker.Api
 ```
 
-When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `Moderation`.
+When a new constraint could fail on existing rows, hand-edit the migration to add data-fixing `migrationBuilder.Sql(...)` at the top of `Up`. Migrations are applied through `Groups`.
 
 ## Testing notes
 
@@ -287,9 +327,9 @@ When a new constraint could fail on existing rows, hand-edit the migration to ad
 - `tests/TTRPGMaker.Api.Tests`: API tests using `WebApplicationFactory<Program>` (`Program.cs` ends with `public partial class Program { }` for this).
   - `Infrastructure/ApiFactory`: runs the API in the Development environment, but swaps the DbContext to a **test database**. Its name is the dev connection string's database plus `_test`, or the full connection string in the `TTRPGMAKER_TEST_CONNECTION` environment variable. The name must end in `_test`, because every run **drops and re-migrates** it (`EnsureDeleted` + `Migrate`). The Postgres user needs CREATEDB, which the local one has.
   - `ApiClient` is one user (`NewUser()` registers a fresh one): `Get/Post/Put/Patch/Delete`, returning `ApiResponse` with `Expect(status)` (failures show the request and body), JSON access (`S`, `I`, `A`, `Names`, `Ordered()` for `"Name:displayOrder"`), `Code` for 409 codes, `RefreshCookie`. `NewClient(handleCookies: false)` plus `Cookie` replays cookies by hand.
-  - `Factory.Clock` (`TestClock`) replaces the API's `TimeProvider`: real time plus an offset that `Advance()` moves forward, to make notification timers run out. Only notification code reads it.
+  - `Factory.Clock` (`TestClock`) replaces the API's `TimeProvider`: real time plus an offset that `Advance()` moves forward, to make notification timers run out and group invite codes expire. Only notification and group code reads it.
   - Every test registers its own users, so tests don't share data. All test classes are in one xunit collection (they share the factory), and the project turns off parallel collections.
-  - Files: `AuthTests` (register, login, refresh rotation, logout, account deletion), `DefaultCharacterTests`, `CharacterTests`, `ResolutionTests`, `AbilityTransferTests`, `CommunityTests`, `CommentTests` (comments, settings, notification timers), `ModerationTests` (reports, queue, removal/restore, appeals, suspensions, usernames; admins are made with `Factory.CreateDbContext()` setting `IsAdmin`). `Factory.NewClient()` without registering is an anonymous client. Areas built before Claude Code (abilities, attributes, enum options, tags, packages) are only covered where later features touch them.
+  - Files: `AuthTests` (register, login, refresh rotation, logout, account deletion), `DefaultCharacterTests`, `CharacterTests`, `ResolutionTests`, `AbilityTransferTests`, `CommunityTests`, `CommentTests` (comments, settings, notification timers), `ModerationTests` (reports, queue, removal/restore, appeals, suspensions, usernames; admins are made with `Factory.CreateDbContext()` setting `IsAdmin`), `GroupTests` (groups, invites and codes, kicks and rejoining, roles and player roles, ownership transfer, owner account deletion and orphaning). `Factory.NewClient()` without registering is an anonymous client. Areas built before Claude Code (abilities, attributes, enum options, tags, packages) are only covered where later features touch them.
 - New features get API tests in this project. Manual testing in Postman against `http://localhost:5063` still works: set the Body type to raw JSON, or you get a 415. The dev database must be migrated first.
 
 ## Original-handoff items that changed

@@ -259,6 +259,11 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
             .HasForeignKey(n => n.AppealId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.HasOne(n => n.Group)
+            .WithMany()
+            .HasForeignKey(n => n.GroupId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         builder.ToTable(t => t.HasCheckConstraint("CK_Notifications_Count", "\"Count\" >= 1"));
     }
 }

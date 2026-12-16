@@ -310,6 +310,10 @@ public class Notification
     public Guid? AppealId { get; set; }
     public Appeal? Appeal { get; set; }
 
+    /// <summary>For group notifications. Deleted with the group.</summary>
+    public Guid? GroupId { get; set; }
+    public Group? Group { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public DateTimeOffset? ReadAt { get; set; }

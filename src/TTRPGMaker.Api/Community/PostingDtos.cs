@@ -230,7 +230,9 @@ public record NotificationResponse(
     DateTimeOffset? ReadAt,
     string? Note,
     Guid? SuspensionId,
-    Guid? AppealId);
+    Guid? AppealId,
+    Guid? GroupId,
+    string? GroupName);
 
 public record NotificationSettingsResponse(
     NotificationFrequency PostNotifications,

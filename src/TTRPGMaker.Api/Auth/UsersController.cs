@@ -14,10 +14,12 @@ namespace TTRPGMaker.Api.Auth;
 public class UsersController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly TimeProvider _clock;
 
-    public UsersController(TTRPGMakerDbContext db)
+    public UsersController(TTRPGMakerDbContext db, TimeProvider clock)
     {
         _db = db;
+        _clock = clock;
     }
 
     /// <summary>
@@ -71,7 +73,8 @@ public class UsersController : ControllerBase
     /// Permanently deletes the account and everything it owns: characters,
     /// packages (with their abilities and default characters), library
     /// abilities, refresh tokens, likes, shares, notifications and unpublished
-    /// drafts. Published postings stay up with no publisher, and the account's
+    /// drafts. Groups they own pass to their longest-serving GM (or are
+    /// orphaned). Published postings stay up with no publisher, and the account's
     /// credits on them show as a deleted user. Body:
     /// { "password": "..." }. A wrong or missing password is a 401 / 400.
     /// Access tokens stop working immediately, and the refresh cookie is cleared.
@@ -107,6 +110,11 @@ public class UsersController : ControllerBase
         {
             await using var transaction = await _db.Database.BeginTransactionAsync();
 
+            // Groups: each group they own passes to its longest-serving GM, or
+            // is orphaned with no GM left; an orphaned group nobody is in any
+            // more is deleted once their membership is gone.
+            var groupIds = await TTRPGMaker.Api.Groups.GroupAccess.HandOver(_db, userId, _clock.GetUtcNow());
+
             // Community: their likes of postings and comments go (and stop
             // counting); their drafts and pending versions are thrown away. Their
             // published postings stay (publisher set to null), as do their
@@ -124,6 +132,7 @@ public class UsersController : ControllerBase
             await _db.Packages.Where(p => p.OwnerId == userId).ExecuteDeleteAsync();
             await _db.AbilityDefinitions.Where(a => a.OwnerId == userId).ExecuteDeleteAsync();
             await _db.Users.Where(u => u.Id == userId).ExecuteDeleteAsync();
+            await TTRPGMaker.Api.Groups.GroupAccess.DeleteAbandoned(_db, groupIds);
             await transaction.CommitAsync();
         }
         catch (Npgsql.PostgresException ex) when (ex.IsForeignKeyViolation())

@@ -660,6 +660,168 @@ namespace TTRPGMaker.Data.Migrations
                     b.ToTable("EnumOptions");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.Group", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTimeOffset?>("OrphanedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("OwnerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerId");
+
+                    b.ToTable("Groups");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.GroupInvite", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("InvitedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("RespondedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InvitedById");
+
+                    b.HasIndex("GroupId", "UserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_GroupInvites_GroupId_UserId_Pending")
+                        .HasFilter("\"Status\" = 'Pending'");
+
+                    b.HasIndex("UserId", "Status");
+
+                    b.ToTable("GroupInvites");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.GroupInviteCode", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("CreatedById");
+
+                    b.HasIndex("GroupId", "ExpiresAt");
+
+                    b.ToTable("GroupInviteCodes");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.GroupMember", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset?>("GmSince")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("JoinedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("KickedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LeftAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PlayerRoleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlayerRoleId");
+
+                    b.HasIndex("GroupId", "UserId")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "Status");
+
+                    b.ToTable("GroupMembers", t =>
+                        {
+                            t.HasCheckConstraint("CK_GroupMembers_GmSince", "(\"Role\" = 'Gm') = (\"GmSince\" IS NOT NULL)");
+                        });
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.ModerationAction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -744,6 +906,9 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<Guid?>("GroupId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Note")
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
@@ -775,6 +940,8 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasIndex("AppealId");
 
                     b.HasIndex("CommentId");
+
+                    b.HasIndex("GroupId");
 
                     b.HasIndex("PostingId");
 
@@ -875,6 +1042,40 @@ namespace TTRPGMaker.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("Packages");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerRole", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GroupId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_PlayerRoles_GroupId_Default")
+                        .HasFilter("\"IsDefault\"");
+
+                    b.HasIndex("GroupId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("PlayerRoles");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.Posting", b =>
@@ -1771,6 +1972,86 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("Attribute");
                 });
 
+            modelBuilder.Entity("TTRPGMaker.Domain.Group", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.User", "Owner")
+                        .WithMany()
+                        .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Owner");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.GroupInvite", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.Group", "Group")
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "InvitedBy")
+                        .WithMany()
+                        .HasForeignKey("InvitedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Group");
+
+                    b.Navigation("InvitedBy");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.GroupInviteCode", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.User", "CreatedBy")
+                        .WithMany()
+                        .HasForeignKey("CreatedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.Group", "Group")
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CreatedBy");
+
+                    b.Navigation("Group");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.GroupMember", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.Group", "Group")
+                        .WithMany("Members")
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.PlayerRole", "PlayerRole")
+                        .WithMany()
+                        .HasForeignKey("PlayerRoleId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Group");
+
+                    b.Navigation("PlayerRole");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("TTRPGMaker.Domain.ModerationAction", b =>
                 {
                     b.HasOne("TTRPGMaker.Domain.User", "Admin")
@@ -1826,6 +2107,11 @@ namespace TTRPGMaker.Data.Migrations
                         .HasForeignKey("CommentId")
                         .OnDelete(DeleteBehavior.Cascade);
 
+                    b.HasOne("TTRPGMaker.Domain.Group", "Group")
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
                     b.HasOne("TTRPGMaker.Domain.Posting", "Posting")
                         .WithMany()
                         .HasForeignKey("PostingId")
@@ -1852,6 +2138,8 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("Appeal");
 
                     b.Navigation("Comment");
+
+                    b.Navigation("Group");
 
                     b.Navigation("Posting");
 
@@ -1904,6 +2192,17 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("OriginPosting");
 
                     b.Navigation("Owner");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerRole", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.Group", "Group")
+                        .WithMany("PlayerRoles")
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Group");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.Posting", b =>
@@ -2150,6 +2449,13 @@ namespace TTRPGMaker.Data.Migrations
             modelBuilder.Entity("TTRPGMaker.Domain.DefaultCharacterCategory", b =>
                 {
                     b.Navigation("Abilities");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.Group", b =>
+                {
+                    b.Navigation("Members");
+
+                    b.Navigation("PlayerRoles");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.Package", b =>
