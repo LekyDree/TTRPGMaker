@@ -16,6 +16,10 @@ public class DefaultCharacter
     public Guid PackageId { get; set; }
     public Package Package { get; set; } = null!;
 
+    /// <summary>Who created it. In a group, players can always edit and delete templates they added.</summary>
+    public Guid? AddedById { get; set; }
+    public User? AddedBy { get; set; }
+
     public required string Name { get; set; }
 
     public string? Description { get; set; }

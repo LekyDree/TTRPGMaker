@@ -101,6 +101,7 @@ public class GroupMembersController : ControllerBase
             {
                 member.GmSince = null;
                 member.PlayerRoleId ??= (await GroupAccess.DefaultRole(_db, groupId)).Id;
+                await Selections.AddPlayer(_db, groupId, userId);
             }
 
             GroupAccess.Notify(_db, userId, NotificationType.GroupRoleChanged, groupId, actorId);

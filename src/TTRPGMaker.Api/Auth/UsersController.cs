@@ -101,11 +101,10 @@ public class UsersController : ControllerBase
             return Unauthorized("That password is incorrect.");
         }
 
-        // Deleted in an order that respects the Restrict foreign keys: characters
-        // (and their ability instances) first, since instances point at the
-        // user's ability definitions (SourceId) and characters at packages
-        // (PackageId). Then packages, which cascade to their abilities and default
-        // characters, then library abilities, then the user (cascading the rest).
+        // Their characters go first, then their packages (cascading to the
+        // abilities and default characters in them), then library abilities,
+        // then the user (cascading the rest). Other people's characters made
+        // from their packages or abilities keep their content (SetNull).
         try
         {
             await using var transaction = await _db.Database.BeginTransactionAsync();
@@ -127,6 +126,17 @@ public class UsersController : ControllerBase
             await _db.CommentLikes.Where(l => l.UserId == userId).ExecuteDeleteAsync();
             await _db.Postings.Where(p => p.PublisherId == userId && p.Status == PostingStatus.Draft).ExecuteDeleteAsync();
             await _db.PostingVersions.Where(v => v.Posting.PublisherId == userId && v.PublishedAt == null).ExecuteDeleteAsync();
+
+            // Their packages in groups (and the abilities in them) pass to each
+            // group's owner, after the hand-over above, or keep no owner in an
+            // orphaned group.
+            await _db.Packages.Where(p => p.OwnerId == userId && p.GroupId != null)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.OwnerId,
+                    p => _db.Groups.Where(g => g.Id == p.GroupId).Select(g => g.OwnerId).FirstOrDefault()));
+            await _db.AbilityDefinitions
+                .Where(a => a.OwnerId == userId && _db.Packages.Any(p => p.Id == a.PackageId && p.GroupId != null))
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.OwnerId,
+                    a => _db.Packages.Where(p => p.Id == a.PackageId).Select(p => p.OwnerId).FirstOrDefault()));
 
             await _db.Characters.Where(c => c.OwnerId == userId).ExecuteDeleteAsync();
             await _db.Packages.Where(p => p.OwnerId == userId).ExecuteDeleteAsync();

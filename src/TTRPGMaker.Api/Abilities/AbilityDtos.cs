@@ -23,7 +23,8 @@ public record AbilityResponse(
     Guid? PackageId,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    List<string> Tags)
+    List<string> Tags,
+    Guid? AddedById)
 {
     public static AbilityResponse From(AbilityDefinition ability) => new(
         ability.Id,
@@ -32,7 +33,8 @@ public record AbilityResponse(
         ability.PackageId,
         ability.CreatedAt,
         ability.UpdatedAt,
-        ability.Tags.Select(t => t.Tag.Name).OrderBy(n => n).ToList());
+        ability.Tags.Select(t => t.Tag.Name).OrderBy(n => n).ToList(),
+        ability.AddedById);
 }
 
 /// <summary>

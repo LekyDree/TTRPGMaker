@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 using TTRPGMaker.Formulas;
@@ -11,10 +12,9 @@ using TTRPGMaker.Formulas;
 namespace TTRPGMaker.Api.Abilities;
 
 /// <summary>
-/// Personal-library ability definitions. Every endpoint here is scoped to
-/// the current user - there's no way to view or edit another user's
-/// abilities through this controller (that's what the future community
-/// endpoints, working through AbilityPosting, are for).
+/// Ability definitions: your library and your packages, and the abilities in
+/// group packages you can see (following the group's rules; see
+/// ContentAccess). Another user's personal abilities are never reachable.
 /// </summary>
 [ApiController]
 [Route("api/abilities")]
@@ -22,12 +22,19 @@ namespace TTRPGMaker.Api.Abilities;
 public class AbilitiesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ContentAccess _access;
 
-    public AbilitiesController(TTRPGMakerDbContext db)
+    public AbilitiesController(TTRPGMakerDbContext db, ContentAccess access)
     {
         _db = db;
+        _access = access;
     }
 
+    /// <summary>
+    /// GET with no packageIds: your personal abilities (library and personal
+    /// packages). With packageIds: the abilities you can see in those packages,
+    /// group packages included.
+    /// </summary>
     [HttpGet]
     public async Task<ActionResult<List<AbilityResponse>>> List([FromQuery] AbilityListQuery query)
     {
@@ -42,17 +49,30 @@ public class AbilitiesController : ControllerBase
         var userId = User.RequireUserId();
 
         var abilities = _db.AbilityDefinitions
-            .Where(a => a.OwnerId == userId)
             .Include(a => a.Tags).ThenInclude(t => t.Tag)
             .AsQueryable();
 
+        var packages = new Dictionary<Guid, PackageAccess>();
         if (query.UnassignedOnly)
         {
-            abilities = abilities.Where(a => a.PackageId == null);
+            abilities = abilities.Where(a => a.OwnerId == userId && a.PackageId == null);
         }
         else if (query.PackageIds is { Count: > 0 })
         {
-            abilities = abilities.Where(a => a.PackageId != null && query.PackageIds.Contains(a.PackageId.Value));
+            foreach (var packageId in query.PackageIds.Distinct())
+            {
+                if (await _access.Package(packageId, userId) is { } access)
+                {
+                    packages[packageId] = access;
+                }
+            }
+
+            var visible = packages.Keys.ToList();
+            abilities = abilities.Where(a => a.PackageId != null && visible.Contains(a.PackageId.Value));
+        }
+        else
+        {
+            abilities = abilities.Where(a => a.OwnerId == userId && (a.PackageId == null || a.Package!.GroupId == null));
         }
 
         if (query.Tags is { Count: > 0 })
@@ -92,24 +112,25 @@ public class AbilitiesController : ControllerBase
             results = await abilities.OrderBy(a => a.Name).ToListAsync();
         }
 
-        return results.Select(AbilityResponse.From).ToList();
+        return results
+            .Where(a => a.PackageId is not { } packageId || !packages.TryGetValue(packageId, out var access) || access.SeesAbility(a.Id))
+            .Select(AbilityResponse.From)
+            .ToList();
     }
 
     [HttpGet("{id}")]
     public async Task<ActionResult<AbilityResponse>> Get(Guid id)
     {
-        var userId = User.RequireUserId();
+        if (await _access.CheckAbility(id, User.RequireUserId(), Need.View) is { } problem)
+        {
+            return problem;
+        }
 
         var ability = await _db.AbilityDefinitions
             .Include(a => a.Tags).ThenInclude(t => t.Tag)
-            .FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == userId);
+            .FirstOrDefaultAsync(a => a.Id == id);
 
-        if (ability is null)
-        {
-            return NotFound();
-        }
-
-        return AbilityResponse.From(ability);
+        return ability is null ? NotFound() : AbilityResponse.From(ability);
     }
 
     [HttpPost]
@@ -127,14 +148,22 @@ public class AbilitiesController : ControllerBase
         }
 
         var userId = User.RequireUserId();
+        Guid? ownerId = userId;
 
         if (request.PackageId is { } packageId)
         {
-            if (!await _db.Packages.AnyAsync(p => p.Id == packageId && p.OwnerId == userId))
+            var package = await _access.Package(packageId, userId);
+            if (package is null)
             {
                 return BadRequest("That package doesn't exist.");
             }
 
+            if (!package.CanAdd)
+            {
+                return ContentAccess.NotAllowed();
+            }
+
+            ownerId = package.Package.OwnerId;
             if (await _db.AbilityDefinitions.AnyAsync(a => a.PackageId == packageId && a.Name == request.Name))
             {
                 return Conflict(NameTaken(request.Name));
@@ -143,7 +172,8 @@ public class AbilitiesController : ControllerBase
 
         var ability = new AbilityDefinition
         {
-            OwnerId = userId,
+            OwnerId = ownerId,
+            AddedById = userId,
             PackageId = request.PackageId,
             Name = request.Name,
             Description = request.Description,
@@ -186,29 +216,24 @@ public class AbilitiesController : ControllerBase
             return BadRequest(textError);
         }
 
-        var userId = User.RequireUserId();
-
-        var ability = await _db.AbilityDefinitions
-            .Include(a => a.Tags).ThenInclude(t => t.Tag)
-            .FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == userId);
-
-        if (ability is null)
+        var (ability, package, problem) = await LoadForChange(id);
+        if (problem is not null)
         {
-            return NotFound();
+            return problem;
         }
 
-        if (await RenameClashes(ability, request.Name))
+        if (await RenameClashes(ability!, request.Name))
         {
             return Conflict(NameTaken(request.Name));
         }
 
-        var formulaResult = await HandleFormulaReferences(ability, request.Name, formulas);
+        var formulaResult = await HandleFormulaReferences(ability!, request.Name, formulas, package);
         if (formulaResult is not null)
         {
             return formulaResult;
         }
 
-        ability.Name = request.Name;
+        ability!.Name = request.Name;
         ability.Description = request.Description;
 
         try
@@ -230,14 +255,35 @@ public class AbilitiesController : ControllerBase
 
     private static string NameTaken(string name) => $"This package already has an ability named '{name}'.";
 
+    /// <summary>The ability (tracked, with tags) if the user may modify it, otherwise a 404 or 403. Package is null for a library ability.</summary>
+    private async Task<(AbilityDefinition? Ability, PackageAccess? Package, ActionResult? Problem)> LoadForChange(Guid id)
+    {
+        var found = await _access.Ability(id, User.RequireUserId());
+        if (found is not { } access)
+        {
+            return (null, null, NotFound());
+        }
+
+        if (access.Package is { } package && !package.CanModify(access.AddedById))
+        {
+            return (null, null, ContentAccess.NotAllowed());
+        }
+
+        var ability = await _db.AbilityDefinitions
+            .Include(a => a.Tags).ThenInclude(t => t.Tag)
+            .FirstOrDefaultAsync(a => a.Id == id);
+        return ability is null ? (null, null, NotFound()) : (ability, access.Package, null);
+    }
+
     /// <summary>
     /// For a rename of an ability in a package: finds the formulas in that
     /// package that reference it by name. Returns a 409 UsedInFormulas if there
     /// are some and no choice was made, a 400 if rewriting would overflow a
     /// formula, or null to go ahead (having rewritten the formulas, tracked, if
-    /// asked). Library renames never touch formulas.
+    /// asked). Library renames never touch formulas. In a group, the 409 lists
+    /// only formulas the user can see; with none visible, they're rewritten.
     /// </summary>
-    private async Task<ObjectResult?> HandleFormulaReferences(AbilityDefinition ability, string newName, FormulaReferenceChoice? choice)
+    private async Task<ObjectResult?> HandleFormulaReferences(AbilityDefinition ability, string newName, FormulaReferenceChoice? choice, PackageAccess? package)
     {
         if (ability.PackageId is not { } packageId || newName == ability.Name)
         {
@@ -256,9 +302,10 @@ public class AbilitiesController : ControllerBase
             return null;
         }
 
-        if (choice is null)
+        var visible = affected.Where(t => package is null || package.SeesAbility(t.AbilityId)).ToList();
+        if (choice is null && visible.Count > 0)
         {
-            return Conflict(FormulaRenames.UsedInFormulas($"'{ability.Name}'", affected
+            return Conflict(FormulaRenames.UsedInFormulas($"'{ability.Name}'", visible
                 .Select(t => new FormulaUsage(t.AbilityId, t.Ability.Name, t.Id, t.Name, t.Formula!))
                 .ToList()));
         }
@@ -306,17 +353,13 @@ public class AbilitiesController : ControllerBase
             return BadRequest(parseError);
         }
 
-        var userId = User.RequireUserId();
-
-        var ability = await _db.AbilityDefinitions
-            .Include(a => a.Tags).ThenInclude(t => t.Tag)
-            .FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == userId);
-
-        if (ability is null)
+        var (loaded, package, problem) = await LoadForChange(id);
+        if (problem is not null)
         {
-            return NotFound();
+            return problem;
         }
 
+        var ability = loaded!;
         var name = ability.Name;
         var description = ability.Description;
 
@@ -354,7 +397,7 @@ public class AbilitiesController : ControllerBase
             return Conflict(NameTaken(name));
         }
 
-        var formulaResult = await HandleFormulaReferences(ability, name, formulas);
+        var formulaResult = await HandleFormulaReferences(ability, name, formulas, package);
         if (formulaResult is not null)
         {
             return formulaResult;
@@ -384,8 +427,18 @@ public class AbilitiesController : ControllerBase
     public async Task<IActionResult> Delete(Guid id, [FromQuery] bool removeFromDefaultCharacters = false)
     {
         var userId = User.RequireUserId();
+        var found = await _access.Ability(id, userId);
+        if (found is not { } access)
+        {
+            return NotFound();
+        }
 
-        var ability = await _db.AbilityDefinitions.FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == userId);
+        if (access.Package is { } package && !package.CanDelete(access.AddedById))
+        {
+            return ContentAccess.NotAllowed();
+        }
+
+        var ability = await _db.AbilityDefinitions.FirstOrDefaultAsync(a => a.Id == id);
         if (ability is null)
         {
             return NotFound();
@@ -405,7 +458,10 @@ public class AbilitiesController : ControllerBase
         // frontend should warn first, so we refuse until it says "continue".
         if (!removeFromDefaultCharacters)
         {
-            var entries = await DefaultCharacterUsages.FindEntries(_db, id);
+            // Only templates the user can see are listed (the rest just lose it).
+            var entries = (await DefaultCharacterUsages.FindEntries(_db, id))
+                .Where(e => access.Package is null || access.Package.SeesDefaultCharacter(e.DefaultCharacterId))
+                .ToList();
             if (entries.Count > 0)
             {
                 return Conflict(new ConflictResponse(

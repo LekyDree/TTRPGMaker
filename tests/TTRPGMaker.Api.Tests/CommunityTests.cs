@@ -204,12 +204,13 @@ public class CommunityTests : ApiTest
         Assert.Equal(download.Id, conflict.S("conflictingPackageId"));
         (await Download(me, posting.Id, query: "?onNameConflict=Rename&name=Second Copy")).Expect(Created);
 
+        // Replacing a package that a character was made from is allowed: the character keeps its abilities, unlinked.
         var hero = (await me.Post("/api/characters", new { name = "Hero", defaultCharacterId = templates[0].S("id") })).Expect(Created);
-        Assert.Equal("PackageInUse", (await Download(me, posting.Id, query: "?onNameConflict=Replace")).Expect(Conflict).Code);
-        (await me.Delete($"/api/characters/{hero.Id}")).Expect(NoContent);
         var replaced = (await Download(me, posting.Id, query: "?onNameConflict=Replace")).Expect(Created);
         Assert.NotEqual(download.Id, replaced.Id);
         (await me.Get($"/api/packages/{download.Id}")).Expect(NotFound);
+        var heroSheet = (await me.Get($"/api/characters/{hero.Id}")).Expect(OK);
+        Assert.True(heroSheet.Body.IsNull("packageId"));
     }
 
     [Fact]

@@ -22,8 +22,17 @@ public class PackageConfiguration : IEntityTypeConfiguration<Package>
             .HasForeignKey(p => p.OwnerId)
             .OnDelete(DeleteBehavior.Cascade);
 
-        // Package names are unique per user (case-sensitive, like usernames).
-        builder.HasIndex(p => new { p.OwnerId, p.Name }).IsUnique();
+        // Personal package names are unique per user (case-sensitive, like
+        // usernames); group package names are unique per group.
+        builder.HasIndex(p => new { p.OwnerId, p.Name }).IsUnique().HasFilter("\"GroupId\" IS NULL");
+        builder.HasIndex(p => new { p.GroupId, p.Name }).IsUnique().HasFilter("\"GroupId\" IS NOT NULL");
+
+        builder.HasOne(p => p.Group)
+            .WithMany()
+            .HasForeignKey(p => p.GroupId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.ToTable(t => t.HasCheckConstraint("CK_Packages_Owner", "\"OwnerId\" IS NOT NULL OR \"GroupId\" IS NOT NULL"));
 
         // Where this came from on the community page. A posting is never
         // hard-deleted once published (deleting one leaves a tombstone), so

@@ -138,3 +138,61 @@ public class GroupInviteCode
 
     public DateTimeOffset ExpiresAt { get; set; }
 }
+
+/// <summary>
+/// One Player Selection Pattern setting: a group rule (no subject) or an
+/// item's visibility or use (PackageId, AbilityId or DefaultCharacterId).
+/// A missing row means the kind's default. In Players mode there's a
+/// <see cref="PlayerSelectionPlayer"/> row for every player who was in the
+/// group when it was set or who joined since (with NewPlayersRestricted);
+/// rows of people who left are kept, so they come back the same.
+/// </summary>
+public class PlayerSelection
+{
+    public Guid Id { get; set; }
+
+    public Guid GroupId { get; set; }
+    public Group Group { get; set; } = null!;
+
+    public SelectionKind Kind { get; set; }
+
+    public Guid? PackageId { get; set; }
+    public Package? Package { get; set; }
+
+    public Guid? AbilityId { get; set; }
+    public AbilityDefinition? Ability { get; set; }
+
+    public Guid? DefaultCharacterId { get; set; }
+    public DefaultCharacter? DefaultCharacter { get; set; }
+
+    public SelectionMode Mode { get; set; }
+
+    /// <summary>Players mode: whether people who join from now on are restricted.</summary>
+    public bool NewPlayersRestricted { get; set; }
+
+    public ICollection<PlayerSelectionRole> Roles { get; set; } = new List<PlayerSelectionRole>();
+
+    public ICollection<PlayerSelectionPlayer> Players { get; set; } = new List<PlayerSelectionPlayer>();
+}
+
+/// <summary>A player role a PlayerRoles-mode selection restricts.</summary>
+public class PlayerSelectionRole
+{
+    public Guid SelectionId { get; set; }
+    public PlayerSelection Selection { get; set; } = null!;
+
+    public Guid PlayerRoleId { get; set; }
+    public PlayerRole PlayerRole { get; set; } = null!;
+}
+
+/// <summary>One player's yes/no in a Players-mode selection.</summary>
+public class PlayerSelectionPlayer
+{
+    public Guid SelectionId { get; set; }
+    public PlayerSelection Selection { get; set; } = null!;
+
+    public Guid UserId { get; set; }
+    public User User { get; set; } = null!;
+
+    public bool Restricted { get; set; }
+}

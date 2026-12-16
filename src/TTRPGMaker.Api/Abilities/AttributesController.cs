@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 using TTRPGMaker.Formulas;
@@ -28,19 +29,20 @@ namespace TTRPGMaker.Api.Abilities;
 public class AttributesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ContentAccess _access;
 
-    public AttributesController(TTRPGMakerDbContext db)
+    public AttributesController(TTRPGMakerDbContext db, ContentAccess access)
     {
         _db = db;
+        _access = access;
     }
 
     [HttpGet]
     public async Task<ActionResult<List<AttributeResponse>>> List(Guid abilityId)
     {
-        var ability = await GetOwnedAbilityOrNull(abilityId);
-        if (ability is null)
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.View) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
         var attributes = await _db.AttributeDefinitions
@@ -56,7 +58,12 @@ public class AttributesController : ControllerBase
     [HttpGet("{attributeId:guid}")]
     public async Task<ActionResult<AttributeResponse>> Get(Guid abilityId, Guid attributeId)
     {
-        var attribute = await LoadOwnedAttributeOrNull(abilityId, attributeId);
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.View) is { } problem)
+        {
+            return problem;
+        }
+
+        var attribute = await LoadAttributeOrNull(abilityId, attributeId);
         if (attribute is null)
         {
             return NotFound();
@@ -68,10 +75,9 @@ public class AttributesController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<AttributeResponse>> Create(Guid abilityId, CreateAttributeRequest request)
     {
-        var ability = await GetOwnedAbilityOrNull(abilityId);
-        if (ability is null)
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.Modify) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
         var formula = NormalizeFormula(request.Formula);
@@ -130,7 +136,12 @@ public class AttributesController : ControllerBase
     [HttpPut("{attributeId:guid}")]
     public async Task<ActionResult<AttributeResponse>> Update(Guid abilityId, Guid attributeId, UpdateAttributeRequest request, [FromQuery] FormulaReferenceChoice? formulas = null)
     {
-        var attribute = await LoadOwnedAttributeOrNull(abilityId, attributeId);
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.Modify) is { } problem)
+        {
+            return problem;
+        }
+
+        var attribute = await LoadAttributeOrNull(abilityId, attributeId);
         if (attribute is null)
         {
             return NotFound();
@@ -156,7 +167,12 @@ public class AttributesController : ControllerBase
             return BadRequest(parseError);
         }
 
-        var attribute = await LoadOwnedAttributeOrNull(abilityId, attributeId);
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.Modify) is { } problem)
+        {
+            return problem;
+        }
+
+        var attribute = await LoadAttributeOrNull(abilityId, attributeId);
         if (attribute is null)
         {
             return NotFound();
@@ -182,10 +198,9 @@ public class AttributesController : ControllerBase
     [HttpPut("order")]
     public async Task<ActionResult<List<AttributeResponse>>> Reorder(Guid abilityId, ReorderRequest request)
     {
-        var ability = await GetOwnedAbilityOrNull(abilityId);
-        if (ability is null)
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.Modify) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
         var attributes = await _db.AttributeDefinitions
@@ -214,10 +229,9 @@ public class AttributesController : ControllerBase
     [HttpDelete("{attributeId:guid}")]
     public async Task<IActionResult> Delete(Guid abilityId, Guid attributeId)
     {
-        var ability = await GetOwnedAbilityOrNull(abilityId);
-        if (ability is null)
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.Modify) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
         var attribute = await _db.AttributeDefinitions.FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityId == abilityId);
@@ -354,9 +368,12 @@ public class AttributesController : ControllerBase
             return null;
         }
 
-        if (choice is null)
+        // In a group, only formulas the user can see are listed; with none visible, they're rewritten.
+        var package = (await _access.Ability(ability.Id, User.RequireUserId()))?.Package;
+        var visible = affected.Where(t => package is null || package.SeesAbility(t.AbilityId)).ToList();
+        if (choice is null && visible.Count > 0)
         {
-            return Conflict(FormulaRenames.UsedInFormulas($"'{ability.Name}.{attribute.Name}'", affected
+            return Conflict(FormulaRenames.UsedInFormulas($"'{ability.Name}.{attribute.Name}'", visible
                 .Select(t => new FormulaUsage(t.AbilityId, t.Ability.Name, t.Id, t.Name, t.Formula!))
                 .ToList()));
         }
@@ -377,20 +394,11 @@ public class AttributesController : ControllerBase
         return null;
     }
 
-    private async Task<AbilityDefinition?> GetOwnedAbilityOrNull(Guid abilityId)
-    {
-        var userId = User.RequireUserId();
-        return await _db.AbilityDefinitions.FirstOrDefaultAsync(a => a.Id == abilityId && a.OwnerId == userId);
-    }
-
-    /// <summary>Loads an attribute (with its enum options) only if it belongs to the given ability AND that ability belongs to the current user.</summary>
-    private async Task<AttributeDefinition?> LoadOwnedAttributeOrNull(Guid abilityId, Guid attributeId)
-    {
-        var userId = User.RequireUserId();
-        return await _db.AttributeDefinitions
+    /// <summary>Loads an attribute (with its enum options) only if it belongs to the given ability. Check access to the ability first.</summary>
+    private Task<AttributeDefinition?> LoadAttributeOrNull(Guid abilityId, Guid attributeId) =>
+        _db.AttributeDefinitions
             .Include(a => a.EnumOptions)
-            .FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityId == abilityId && a.Ability.OwnerId == userId);
-    }
+            .FirstOrDefaultAsync(a => a.Id == attributeId && a.AbilityId == abilityId);
 
     /// <summary>A blank formula means "no formula" - store null rather than an empty string that would make the attribute formula-driven.</summary>
     private static string? NormalizeFormula(string? formula) =>

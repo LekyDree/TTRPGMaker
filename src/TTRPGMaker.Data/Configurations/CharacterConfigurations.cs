@@ -31,7 +31,7 @@ public class CharacterConfiguration : IEntityTypeConfiguration<Character>
             .WithMany(p => p.Characters)
             .HasForeignKey(c => c.PackageId)
             .IsRequired(false)
-            .OnDelete(DeleteBehavior.Restrict);
+            .OnDelete(DeleteBehavior.SetNull); // deleting the package leaves the character standalone
 
         // Soft reference to the template this character was created from -
         // if the template is deleted, the character is unaffected.

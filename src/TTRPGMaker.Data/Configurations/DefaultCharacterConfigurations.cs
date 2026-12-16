@@ -21,6 +21,11 @@ public class DefaultCharacterConfiguration : IEntityTypeConfiguration<DefaultCha
             .WithMany(p => p.DefaultCharacters)
             .HasForeignKey(d => d.PackageId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(d => d.AddedBy)
+            .WithMany()
+            .HasForeignKey(d => d.AddedById)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 

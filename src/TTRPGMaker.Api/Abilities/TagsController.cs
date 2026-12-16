@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -20,10 +21,12 @@ namespace TTRPGMaker.Api.Abilities;
 public class TagsController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ContentAccess _access;
 
-    public TagsController(TTRPGMakerDbContext db)
+    public TagsController(TTRPGMakerDbContext db, ContentAccess access)
     {
         _db = db;
+        _access = access;
     }
 
     /// <summary>
@@ -112,10 +115,9 @@ public class TagsController : ControllerBase
     [HttpPost("api/abilities/{abilityId}/tags/{tagId}")]
     public async Task<IActionResult> AttachToAbility(Guid abilityId, Guid tagId)
     {
-        var ability = await GetOwnedAbilityOrNull(abilityId);
-        if (ability is null)
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.Modify) is { } problem)
         {
-            return NotFound("Ability not found.");
+            return problem is NotFoundResult ? NotFound("Ability not found.") : problem;
         }
 
         var tagExists = await _db.Tags.AnyAsync(t => t.Id == tagId);
@@ -151,10 +153,9 @@ public class TagsController : ControllerBase
     [HttpDelete("api/abilities/{abilityId}/tags/{tagId}")]
     public async Task<IActionResult> DetachFromAbility(Guid abilityId, Guid tagId)
     {
-        var ability = await GetOwnedAbilityOrNull(abilityId);
-        if (ability is null)
+        if (await _access.CheckAbility(abilityId, User.RequireUserId(), Need.Modify) is { } problem)
         {
-            return NotFound("Ability not found.");
+            return problem is NotFoundResult ? NotFound("Ability not found.") : problem;
         }
 
         var link = await _db.AbilityDefinitionTags
@@ -215,11 +216,5 @@ public class TagsController : ControllerBase
         }
 
         return NoContent();
-    }
-
-    private async Task<AbilityDefinition?> GetOwnedAbilityOrNull(Guid abilityId)
-    {
-        var userId = User.RequireUserId();
-        return await _db.AbilityDefinitions.FirstOrDefaultAsync(a => a.Id == abilityId && a.OwnerId == userId);
     }
 }

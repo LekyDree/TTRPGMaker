@@ -30,6 +30,9 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("uuid")
                         .HasDefaultValueSql("gen_random_uuid()");
 
+                    b.Property<Guid?>("AddedById")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
@@ -47,7 +50,7 @@ namespace TTRPGMaker.Data.Migrations
                     b.Property<Guid?>("OriginPostingId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("OwnerId")
+                    b.Property<Guid?>("OwnerId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("PackageId")
@@ -60,6 +63,8 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("AddedById");
+
                     b.HasIndex("OriginPostingId");
 
                     b.HasIndex("OwnerId");
@@ -67,7 +72,10 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasIndex("PackageId", "Name")
                         .IsUnique();
 
-                    b.ToTable("AbilityDefinitions");
+                    b.ToTable("AbilityDefinitions", t =>
+                        {
+                            t.HasCheckConstraint("CK_AbilityDefinitions_Owner", "\"OwnerId\" IS NOT NULL OR \"PackageId\" IS NOT NULL");
+                        });
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.AbilityDefinitionTag", b =>
@@ -530,6 +538,9 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("uuid")
                         .HasDefaultValueSql("gen_random_uuid()");
 
+                    b.Property<Guid?>("AddedById")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Description")
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
@@ -546,6 +557,8 @@ namespace TTRPGMaker.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AddedById");
 
                     b.HasIndex("PackageId", "Name")
                         .IsUnique();
@@ -1018,6 +1031,9 @@ namespace TTRPGMaker.Data.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<Guid?>("GroupId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -1026,7 +1042,7 @@ namespace TTRPGMaker.Data.Migrations
                     b.Property<Guid?>("OriginPostingId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("OwnerId")
+                    b.Property<Guid?>("OwnerId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
@@ -1038,10 +1054,18 @@ namespace TTRPGMaker.Data.Migrations
 
                     b.HasIndex("OriginPostingId");
 
-                    b.HasIndex("OwnerId", "Name")
-                        .IsUnique();
+                    b.HasIndex("GroupId", "Name")
+                        .IsUnique()
+                        .HasFilter("\"GroupId\" IS NOT NULL");
 
-                    b.ToTable("Packages");
+                    b.HasIndex("OwnerId", "Name")
+                        .IsUnique()
+                        .HasFilter("\"GroupId\" IS NULL");
+
+                    b.ToTable("Packages", t =>
+                        {
+                            t.HasCheckConstraint("CK_Packages_Owner", "\"OwnerId\" IS NOT NULL OR \"GroupId\" IS NOT NULL");
+                        });
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.PlayerRole", b =>
@@ -1076,6 +1100,96 @@ namespace TTRPGMaker.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("PlayerRoles");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerSelection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid?>("AbilityId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("DefaultCharacterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<bool>("NewPlayersRestricted")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("PackageId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AbilityId", "Kind")
+                        .IsUnique()
+                        .HasFilter("\"AbilityId\" IS NOT NULL");
+
+                    b.HasIndex("DefaultCharacterId", "Kind")
+                        .IsUnique()
+                        .HasFilter("\"DefaultCharacterId\" IS NOT NULL");
+
+                    b.HasIndex("GroupId", "Kind")
+                        .IsUnique()
+                        .HasDatabaseName("IX_PlayerSelections_GroupId_Kind_Rule")
+                        .HasFilter("\"PackageId\" IS NULL AND \"AbilityId\" IS NULL AND \"DefaultCharacterId\" IS NULL");
+
+                    b.HasIndex("PackageId", "Kind")
+                        .IsUnique()
+                        .HasFilter("\"PackageId\" IS NOT NULL");
+
+                    b.ToTable("PlayerSelections", t =>
+                        {
+                            t.HasCheckConstraint("CK_PlayerSelections_Subject", "(CASE WHEN \"PackageId\" IS NULL THEN 0 ELSE 1 END + CASE WHEN \"AbilityId\" IS NULL THEN 0 ELSE 1 END + CASE WHEN \"DefaultCharacterId\" IS NULL THEN 0 ELSE 1 END) <= 1");
+                        });
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerSelectionPlayer", b =>
+                {
+                    b.Property<Guid>("SelectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Restricted")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("SelectionId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("PlayerSelectionPlayers");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerSelectionRole", b =>
+                {
+                    b.Property<Guid>("SelectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PlayerRoleId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SelectionId", "PlayerRoleId");
+
+                    b.HasIndex("PlayerRoleId");
+
+                    b.ToTable("PlayerSelectionRoles");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.Posting", b =>
@@ -1642,6 +1756,11 @@ namespace TTRPGMaker.Data.Migrations
 
             modelBuilder.Entity("TTRPGMaker.Domain.AbilityDefinition", b =>
                 {
+                    b.HasOne("TTRPGMaker.Domain.User", "AddedBy")
+                        .WithMany()
+                        .HasForeignKey("AddedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("TTRPGMaker.Domain.Posting", "OriginPosting")
                         .WithMany()
                         .HasForeignKey("OriginPostingId")
@@ -1650,13 +1769,14 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.User", "Owner")
                         .WithMany("AbilityDefinitions")
                         .HasForeignKey("OwnerId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.HasOne("TTRPGMaker.Domain.Package", "Package")
                         .WithMany("AbilityDefinitions")
                         .HasForeignKey("PackageId")
                         .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("AddedBy");
 
                     b.Navigation("OriginPosting");
 
@@ -1705,7 +1825,7 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.AbilityDefinition", "Source")
                         .WithMany()
                         .HasForeignKey("SourceId")
-                        .OnDelete(DeleteBehavior.Restrict);
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Category");
 
@@ -1810,7 +1930,7 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.Package", "Package")
                         .WithMany("Characters")
                         .HasForeignKey("PackageId")
-                        .OnDelete(DeleteBehavior.Restrict);
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("DefaultCharacter");
 
@@ -1904,11 +2024,18 @@ namespace TTRPGMaker.Data.Migrations
 
             modelBuilder.Entity("TTRPGMaker.Domain.DefaultCharacter", b =>
                 {
+                    b.HasOne("TTRPGMaker.Domain.User", "AddedBy")
+                        .WithMany()
+                        .HasForeignKey("AddedById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("TTRPGMaker.Domain.Package", "Package")
                         .WithMany("DefaultCharacters")
                         .HasForeignKey("PackageId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("AddedBy");
 
                     b.Navigation("Package");
                 });
@@ -2178,6 +2305,11 @@ namespace TTRPGMaker.Data.Migrations
 
             modelBuilder.Entity("TTRPGMaker.Domain.Package", b =>
                 {
+                    b.HasOne("TTRPGMaker.Domain.Group", "Group")
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
                     b.HasOne("TTRPGMaker.Domain.Posting", "OriginPosting")
                         .WithMany()
                         .HasForeignKey("OriginPostingId")
@@ -2186,8 +2318,9 @@ namespace TTRPGMaker.Data.Migrations
                     b.HasOne("TTRPGMaker.Domain.User", "Owner")
                         .WithMany("Packages")
                         .HasForeignKey("OwnerId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("Group");
 
                     b.Navigation("OriginPosting");
 
@@ -2203,6 +2336,76 @@ namespace TTRPGMaker.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Group");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerSelection", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.AbilityDefinition", "Ability")
+                        .WithMany()
+                        .HasForeignKey("AbilityId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("TTRPGMaker.Domain.DefaultCharacter", "DefaultCharacter")
+                        .WithMany()
+                        .HasForeignKey("DefaultCharacterId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("TTRPGMaker.Domain.Group", "Group")
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.Package", "Package")
+                        .WithMany()
+                        .HasForeignKey("PackageId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("Ability");
+
+                    b.Navigation("DefaultCharacter");
+
+                    b.Navigation("Group");
+
+                    b.Navigation("Package");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerSelectionPlayer", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.PlayerSelection", "Selection")
+                        .WithMany("Players")
+                        .HasForeignKey("SelectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Selection");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerSelectionRole", b =>
+                {
+                    b.HasOne("TTRPGMaker.Domain.PlayerRole", "PlayerRole")
+                        .WithMany()
+                        .HasForeignKey("PlayerRoleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TTRPGMaker.Domain.PlayerSelection", "Selection")
+                        .WithMany("Roles")
+                        .HasForeignKey("SelectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("PlayerRole");
+
+                    b.Navigation("Selection");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.Posting", b =>
@@ -2465,6 +2668,13 @@ namespace TTRPGMaker.Data.Migrations
                     b.Navigation("Characters");
 
                     b.Navigation("DefaultCharacters");
+                });
+
+            modelBuilder.Entity("TTRPGMaker.Domain.PlayerSelection", b =>
+                {
+                    b.Navigation("Players");
+
+                    b.Navigation("Roles");
                 });
 
             modelBuilder.Entity("TTRPGMaker.Domain.Posting", b =>

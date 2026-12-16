@@ -24,13 +24,15 @@ public class PostingDownloadsController : ControllerBase
     private readonly TTRPGMakerDbContext _db;
     private readonly CharacterResolution _resolution;
     private readonly ActivityNotifier _notifier;
+    private readonly Groups.ContentAccess _access;
 
     /// <summary>Postings this request counted a first download of, notified once the download is saved.</summary>
     private readonly List<Guid> _counted = new();
 
-    public PostingDownloadsController(TTRPGMakerDbContext db, CharacterResolution resolution, ActivityNotifier notifier)
+    public PostingDownloadsController(TTRPGMakerDbContext db, CharacterResolution resolution, ActivityNotifier notifier, Groups.ContentAccess access)
     {
         _db = db;
+        _access = access;
         _resolution = resolution;
         _notifier = notifier;
     }
@@ -113,9 +115,20 @@ public class PostingDownloadsController : ControllerBase
     {
         var snapshot = PostingSnapshots.Deserialize<AbilitySnapshot>(version.Content!);
 
-        if (packageId is { } target && !await _db.Packages.AnyAsync(p => p.Id == target && p.OwnerId == userId))
+        // Into the library, one of your packages, or a group package you may add to.
+        Groups.PackageAccess? target = null;
+        if (packageId is { } targetId)
         {
-            return BadRequest("That package doesn't exist.");
+            target = await _access.Package(targetId, userId);
+            if (target is null)
+            {
+                return BadRequest("That package doesn't exist.");
+            }
+
+            if (!target.CanAdd)
+            {
+                return Groups.ContentAccess.NotAllowed();
+            }
         }
 
         var abilityName = onNameConflict == DownloadNameConflictChoice.Rename ? newName!.Trim() : snapshot.Name;
@@ -129,6 +142,17 @@ public class PostingDownloadsController : ControllerBase
         if (packageId is { } pid)
         {
             existing = await _db.AbilityDefinitions.FirstOrDefaultAsync(a => a.PackageId == pid && a.Name == abilityName);
+            if (existing is not null && !target!.SeesAbility(existing.Id))
+            {
+                return Conflict(new ConflictResponse("NameConflict",
+                    $"That package already has an ability named '{abilityName}'. Resend with '?onNameConflict=Rename&name=New name'."));
+            }
+
+            if (existing is not null && onNameConflict == DownloadNameConflictChoice.Replace && !target!.CanDelete(existing.AddedById))
+            {
+                return Groups.ContentAccess.NotAllowed();
+            }
+
             if (existing is not null && onNameConflict != DownloadNameConflictChoice.Replace)
             {
                 return Conflict(new ConflictResponse("NameConflict",
@@ -146,15 +170,18 @@ public class PostingDownloadsController : ControllerBase
         var replacedEntries = existing is null
             ? new List<DefaultCharacterAbility>()
             : await DefaultCharacterUsages.FindEntries(_db, existing.Id);
-        if (replacedEntries.Count > 0 && defaultCharacters is null)
+        var visibleUsages = replacedEntries.Where(e => target!.SeesDefaultCharacter(e.DefaultCharacterId)).ToList();
+        if (visibleUsages.Count > 0 && defaultCharacters is null)
         {
             return Conflict(new ConflictResponse("UsedInDefaultCharacters",
                 "The ability to be replaced is used in one or more default characters. " +
                 "Resend with '?defaultCharacters=Remove' or '?defaultCharacters=ReplaceWithMoved' to continue.",
-                existing!.Id, DefaultCharacterUsages.ToUsages(replacedEntries)));
+                existing!.Id, DefaultCharacterUsages.ToUsages(visibleUsages)));
         }
 
         var ability = BuildAbility(snapshot, abilityName, userId, posting.Id);
+        ability.OwnerId = target is null ? userId : target.Package.OwnerId;
+        ability.AddedById = userId;
         ability.PackageId = existing is null ? packageId : null; // placed after the old one is gone
         ability.Tags = posting.Tags.Select(t => new AbilityDefinitionTag { TagId = t.TagId }).ToList();
 
@@ -235,19 +262,12 @@ public class PostingDownloadsController : ControllerBase
             return BadRequest(nameError);
         }
 
-        var existing = await _db.Packages.FirstOrDefaultAsync(p => p.OwnerId == userId && p.Name == packageName);
+        var existing = await _db.Packages.FirstOrDefaultAsync(p => p.OwnerId == userId && p.GroupId == null && p.Name == packageName);
         if (existing is not null && onNameConflict != DownloadNameConflictChoice.Replace)
         {
             return Conflict(new ConflictResponse("NameConflict",
                 $"You already have a package named '{packageName}'. " +
                 "Resend with '?onNameConflict=Replace' or '?onNameConflict=Rename&name=New name'.",
-                ConflictingPackageId: existing.Id));
-        }
-
-        if (existing is not null && await PackageInUse(existing.Id))
-        {
-            return Conflict(new ConflictResponse("PackageInUse",
-                $"'{existing.Name}' can't be replaced while characters are made from it or have its abilities.",
                 ConflictingPackageId: existing.Id));
         }
 
@@ -284,10 +304,6 @@ public class PostingDownloadsController : ControllerBase
         return Created($"/api/packages/{package!.Id}",
             new DownloadResponse(PostingKind.Package, package.Id, package.Name, version.VersionNumber, package.Id));
     }
-
-    private async Task<bool> PackageInUse(Guid packageId) =>
-        await _db.Characters.AnyAsync(c => c.PackageId == packageId)
-        || await _db.AbilityInstances.AnyAsync(i => i.Source != null && i.Source.PackageId == packageId);
 
     /// <summary>The package with its abilities (and their tags) and default characters, not yet added to the context.</summary>
     private async Task<(Package? Package, string? Error)> BuildPackage(PackageSnapshot snapshot, string name, Guid userId, Guid originId)
@@ -388,7 +404,7 @@ public class PostingDownloadsController : ControllerBase
 
         if (requiredPackageId is { } chosen)
         {
-            if (!await _db.Packages.AnyAsync(p => p.Id == chosen && p.OwnerId == userId))
+            if (!await _db.Packages.AnyAsync(p => p.Id == chosen && p.OwnerId == userId && p.GroupId == null))
             {
                 return BadRequest("That package doesn't exist.");
             }
@@ -442,7 +458,7 @@ public class PostingDownloadsController : ControllerBase
                 return BadRequest(packageNameError);
             }
 
-            var clash = await _db.Packages.FirstOrDefaultAsync(p => p.OwnerId == userId && p.Name == packageName);
+            var clash = await _db.Packages.FirstOrDefaultAsync(p => p.OwnerId == userId && p.GroupId == null && p.Name == packageName);
             if (clash is not null)
             {
                 return Conflict(new ConflictResponse("RequiredPackageNameConflict",

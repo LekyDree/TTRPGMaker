@@ -113,7 +113,7 @@ public static class PostingSnapshots
             .Include(a => a.Attributes).ThenInclude(t => t.EnumOptions)
             .Include(a => a.Tags).ThenInclude(t => t.Tag)
             .AsSplitQuery()
-            .FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == userId);
+            .FirstOrDefaultAsync(a => a.Id == id && a.OwnerId == userId && (a.PackageId == null || a.Package!.GroupId == null));
         if (ability is null)
         {
             return null;
@@ -139,7 +139,7 @@ public static class PostingSnapshots
             .Include(p => p.DefaultCharacters).ThenInclude(d => d.Categories)
             .Include(p => p.DefaultCharacters).ThenInclude(d => d.Abilities).ThenInclude(e => e.Ability)
             .AsSplitQuery()
-            .FirstOrDefaultAsync(p => p.Id == id && p.OwnerId == userId);
+            .FirstOrDefaultAsync(p => p.Id == id && p.OwnerId == userId && p.GroupId == null);
         if (package is null)
         {
             return null;

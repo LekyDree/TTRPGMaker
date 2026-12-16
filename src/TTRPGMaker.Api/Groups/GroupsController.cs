@@ -205,6 +205,7 @@ public class GroupsController : ControllerBase
         me.Role = GroupRole.Player;
         me.GmSince = null;
         me.PlayerRoleId ??= (await GroupAccess.DefaultRole(_db, id)).Id;
+        await Selections.AddPlayer(_db, id, userId);
         GroupAccess.Notify(_db, heir.UserId, NotificationType.GroupOwnershipTransferred, id, userId);
         await _db.SaveChangesAsync();
         await transaction.CommitAsync();

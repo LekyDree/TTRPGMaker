@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Abilities;
 using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -14,6 +15,8 @@ namespace TTRPGMaker.Api.DefaultCharacters;
 /// an ability from the template's package, at most once per template, either
 /// into one of its categories or uncategorized (CategoryId null). Entries are
 /// ordered within their group: each category, and the uncategorized ones.
+/// In a group, entries whose ability is hidden from the user are left out,
+/// and changing the entries needs permission to modify the template.
 /// </summary>
 [ApiController]
 [Route("api/default-characters/{defaultCharacterId:guid}/abilities")]
@@ -21,17 +24,19 @@ namespace TTRPGMaker.Api.DefaultCharacters;
 public class DefaultCharacterAbilitiesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ContentAccess _access;
 
-    public DefaultCharacterAbilitiesController(TTRPGMakerDbContext db)
+    public DefaultCharacterAbilitiesController(TTRPGMakerDbContext db, ContentAccess access)
     {
         _db = db;
+        _access = access;
     }
 
     /// <summary>Every entry in the template: categorized ones in category order, then the uncategorized ones.</summary>
     [HttpGet]
     public async Task<ActionResult<List<DefaultCharacterAbilityResponse>>> List(Guid defaultCharacterId)
     {
-        var response = await DefaultCharacterQueries.LoadResponse(_db, User.RequireUserId(), defaultCharacterId);
+        var response = await DefaultCharacterQueries.LoadResponse(_db, _access, User.RequireUserId(), defaultCharacterId);
         if (response is null)
         {
             return NotFound();
@@ -43,12 +48,8 @@ public class DefaultCharacterAbilitiesController : ControllerBase
     [HttpGet("{entryId:guid}")]
     public async Task<ActionResult<DefaultCharacterAbilityResponse>> Get(Guid defaultCharacterId, Guid entryId)
     {
-        var userId = User.RequireUserId();
-        var entry = await _db.DefaultCharacterAbilities
-            .Where(e => e.Id == entryId && e.DefaultCharacterId == defaultCharacterId && e.DefaultCharacter.Package.OwnerId == userId)
-            .Select(e => new DefaultCharacterAbilityResponse(e.Id, e.AbilityId, e.Ability.Name, e.CategoryId, e.DisplayOrder))
-            .FirstOrDefaultAsync();
-
+        var response = await DefaultCharacterQueries.LoadResponse(_db, _access, User.RequireUserId(), defaultCharacterId);
+        var entry = response?.Categories.SelectMany(c => c.Abilities).Concat(response.UncategorizedAbilities).FirstOrDefault(e => e.Id == entryId);
         return entry is null ? NotFound() : entry;
     }
 
@@ -61,14 +62,20 @@ public class DefaultCharacterAbilitiesController : ControllerBase
     public async Task<ActionResult<DefaultCharacterAbilityResponse>> Add(Guid defaultCharacterId, AddDefaultCharacterAbilityRequest request)
     {
         var userId = User.RequireUserId();
-        var defaultCharacter = await DefaultCharacterQueries.FindOwned(_db, userId, defaultCharacterId);
+        if (await _access.CheckDefaultCharacter(defaultCharacterId, userId, Need.Modify) is { } problem)
+        {
+            return problem;
+        }
+
+        var defaultCharacter = await _db.DefaultCharacters.AsNoTracking().FirstOrDefaultAsync(d => d.Id == defaultCharacterId);
         if (defaultCharacter is null)
         {
             return NotFound();
         }
 
-        var ability = await _db.AbilityDefinitions.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.Id == request.AbilityId && a.OwnerId == userId);
+        var ability = await _access.Ability(request.AbilityId, userId) is null
+            ? null
+            : await _db.AbilityDefinitions.AsNoTracking().FirstOrDefaultAsync(a => a.Id == request.AbilityId);
         if (ability is null)
         {
             return BadRequest("That ability doesn't exist.");
@@ -125,13 +132,13 @@ public class DefaultCharacterAbilitiesController : ControllerBase
     [HttpPost("{entryId:guid}/move")]
     public async Task<ActionResult<DefaultCharacterAbilityResponse>> Move(Guid defaultCharacterId, Guid entryId, MoveDefaultCharacterAbilityRequest request)
     {
-        var entry = await FindOwnedEntry(defaultCharacterId, entryId);
-        if (entry is null)
+        var (entry, problem) = await FindEntry(defaultCharacterId, entryId);
+        if (problem is not null)
         {
-            return NotFound();
+            return problem;
         }
 
-        if (entry.CategoryId == request.CategoryId)
+        if (entry!.CategoryId == request.CategoryId)
         {
             return await Get(defaultCharacterId, entryId);
         }
@@ -168,15 +175,19 @@ public class DefaultCharacterAbilitiesController : ControllerBase
     /// <summary>
     /// Sets the order of one group: { "categoryId": ..., "ids": [...] }, where
     /// categoryId null means the uncategorized abilities and ids lists every
-    /// entry in that group exactly once.
+    /// entry in that group exactly once (in a group, every entry you can see:
+    /// hidden ones keep their places).
     /// </summary>
     [HttpPut("order")]
     public async Task<ActionResult<List<DefaultCharacterAbilityResponse>>> Reorder(Guid defaultCharacterId, ReorderDefaultCharacterAbilitiesRequest request)
     {
-        if (!await DefaultCharacterQueries.IsOwned(_db, User.RequireUserId(), defaultCharacterId))
+        var userId = User.RequireUserId();
+        if (await _access.CheckDefaultCharacter(defaultCharacterId, userId, Need.Modify) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
+
+        var package = (await _access.DefaultCharacter(defaultCharacterId, userId))!.Value.Package;
 
         var categoryError = await CheckCategory(defaultCharacterId, request.CategoryId);
         if (categoryError is not null)
@@ -186,7 +197,8 @@ public class DefaultCharacterAbilitiesController : ControllerBase
 
         var group = await DefaultCharacterQueries.Group(_db, defaultCharacterId, request.CategoryId);
 
-        var error = OrderingHelper.TryReorder(group, request.Ids, e => e.Id, (e, position) => e.DisplayOrder = position);
+        var error = OrderingHelper.TryReorderVisible(group, e => package.SeesAbility(e.AbilityId), request.Ids,
+            e => e.Id, e => e.DisplayOrder, (e, position) => e.DisplayOrder = position);
         if (error is not null)
         {
             return BadRequest(error);
@@ -201,7 +213,7 @@ public class DefaultCharacterAbilitiesController : ControllerBase
             return Conflict("The list changed while it was being reordered. Reload it and try again.");
         }
 
-        var response = await DefaultCharacterQueries.LoadResponse(_db, User.RequireUserId(), defaultCharacterId);
+        var response = await DefaultCharacterQueries.LoadResponse(_db, _access, User.RequireUserId(), defaultCharacterId);
         if (response is null)
         {
             return NotFound();
@@ -216,15 +228,15 @@ public class DefaultCharacterAbilitiesController : ControllerBase
     [HttpDelete("{entryId:guid}")]
     public async Task<IActionResult> Remove(Guid defaultCharacterId, Guid entryId)
     {
-        var entry = await FindOwnedEntry(defaultCharacterId, entryId);
-        if (entry is null)
+        var (entry, problem) = await FindEntry(defaultCharacterId, entryId);
+        if (problem is not null)
         {
-            return NotFound();
+            return problem;
         }
 
-        _db.DefaultCharacterAbilities.Remove(entry);
+        _db.DefaultCharacterAbilities.Remove(entry!);
 
-        var group = await DefaultCharacterQueries.Group(_db, defaultCharacterId, entry.CategoryId);
+        var group = await DefaultCharacterQueries.Group(_db, defaultCharacterId, entry!.CategoryId);
         OrderingHelper.Renumber(group.Where(e => e.Id != entryId), (e, position) => e.DisplayOrder = position);
 
         try
@@ -240,13 +252,23 @@ public class DefaultCharacterAbilitiesController : ControllerBase
         return NoContent();
     }
 
-    private Task<DefaultCharacterAbility?> FindOwnedEntry(Guid defaultCharacterId, Guid entryId)
+    /// <summary>The entry (tracked) if the user may modify the template and can see the entry's ability; otherwise a 404 or 403.</summary>
+    private async Task<(DefaultCharacterAbility? Entry, ActionResult? Problem)> FindEntry(Guid defaultCharacterId, Guid entryId)
     {
         var userId = User.RequireUserId();
-        return _db.DefaultCharacterAbilities.FirstOrDefaultAsync(e =>
-            e.Id == entryId &&
-            e.DefaultCharacterId == defaultCharacterId &&
-            e.DefaultCharacter.Package.OwnerId == userId);
+        if (await _access.CheckDefaultCharacter(defaultCharacterId, userId, Need.Modify) is { } problem)
+        {
+            return (null, problem);
+        }
+
+        var entry = await _db.DefaultCharacterAbilities.FirstOrDefaultAsync(e => e.Id == entryId && e.DefaultCharacterId == defaultCharacterId);
+        var package = (await _access.DefaultCharacter(defaultCharacterId, userId))?.Package;
+        if (entry is null || package is null || !package.SeesAbility(entry.AbilityId))
+        {
+            return (null, NotFound());
+        }
+
+        return (entry, null);
     }
 
     /// <summary>Null if categoryId is null (uncategorized) or a category of this template; otherwise an error message.</summary>

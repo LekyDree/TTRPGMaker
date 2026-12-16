@@ -1,19 +1,17 @@
 using Microsoft.EntityFrameworkCore;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
 namespace TTRPGMaker.Api.DefaultCharacters;
 
-/// <summary>Lookups shared by the default-character controllers. Ownership is always checked through the template's package.</summary>
+/// <summary>
+/// Lookups shared by the default-character controllers. Access is checked
+/// through the template's package (ContentAccess): in a group, templates and
+/// abilities hidden from the user are left out.
+/// </summary>
 public static class DefaultCharacterQueries
 {
-    /// <summary>The template if it exists and its package belongs to the user (tracked), otherwise null.</summary>
-    public static Task<DefaultCharacter?> FindOwned(TTRPGMakerDbContext db, Guid userId, Guid id) =>
-        db.DefaultCharacters.FirstOrDefaultAsync(d => d.Id == id && d.Package.OwnerId == userId);
-
-    public static Task<bool> IsOwned(TTRPGMakerDbContext db, Guid userId, Guid id) =>
-        db.DefaultCharacters.AnyAsync(d => d.Id == id && d.Package.OwnerId == userId);
-
     /// <summary>The entries in one group of a template (a category, or the uncategorized ones when categoryId is null), in order.</summary>
     public static Task<List<DefaultCharacterAbility>> Group(TTRPGMakerDbContext db, Guid defaultCharacterId, Guid? categoryId) =>
         db.DefaultCharacterAbilities
@@ -28,17 +26,26 @@ public static class DefaultCharacterQueries
             .Where(e => e.DefaultCharacterId == defaultCharacterId && e.CategoryId == categoryId)
             .MaxAsync(e => (int?)e.DisplayOrder) ?? 0) + 1;
 
-    /// <summary>A whole template with its categories and abilities, or null if it doesn't exist or isn't the user's.</summary>
-    public static async Task<DefaultCharacterResponse?> LoadResponse(TTRPGMakerDbContext db, Guid userId, Guid id)
+    /// <summary>
+    /// A whole template with its categories and the abilities the user can see,
+    /// or null if it doesn't exist or the user can't see it.
+    /// </summary>
+    public static async Task<DefaultCharacterResponse?> LoadResponse(TTRPGMakerDbContext db, ContentAccess access, Guid userId, Guid id)
     {
+        if (await access.DefaultCharacter(id, userId) is not { } found)
+        {
+            return null;
+        }
+
         // Filter on the entity before projecting; ordering happens in memory below.
         var row = await db.DefaultCharacters
             .AsNoTracking()
-            .Where(d => d.Id == id && d.Package.OwnerId == userId)
+            .Where(d => d.Id == id)
             .Select(d => new
             {
                 d.Id,
                 d.PackageId,
+                d.AddedById,
                 d.Name,
                 d.Description,
                 d.DisplayOrder,
@@ -53,6 +60,7 @@ public static class DefaultCharacterQueries
         }
 
         var entries = row.Abilities
+            .Where(e => found.Package.SeesAbility(e.AbilityId))
             .OrderBy(e => e.DisplayOrder)
             .ThenBy(e => e.Id)
             .Select(e => new DefaultCharacterAbilityResponse(e.Id, e.AbilityId, e.AbilityName, e.CategoryId, e.DisplayOrder))
@@ -66,7 +74,7 @@ public static class DefaultCharacterQueries
             .ToList();
 
         return new DefaultCharacterResponse(
-            row.Id, row.PackageId, row.Name, row.Description, row.DisplayOrder,
+            row.Id, row.PackageId, row.Name, row.Description, row.DisplayOrder, row.AddedById,
             categories,
             entries.Where(e => e.CategoryId is null).ToList());
     }

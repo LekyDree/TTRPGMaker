@@ -76,7 +76,7 @@ public class CharactersController : ControllerBase
                 .Include(d => d.Categories)
                 .Include(d => d.Abilities).ThenInclude(e => e.Ability).ThenInclude(a => a.Attributes).ThenInclude(at => at.EnumOptions)
                 .AsSplitQuery()
-                .FirstOrDefaultAsync(d => d.Id == templateId && d.Package.OwnerId == userId);
+                .FirstOrDefaultAsync(d => d.Id == templateId && d.Package.OwnerId == userId && d.Package.GroupId == null);
             if (template is null)
             {
                 return BadRequest("That default character doesn't exist.");

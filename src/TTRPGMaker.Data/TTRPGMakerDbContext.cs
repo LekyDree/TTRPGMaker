@@ -59,6 +59,9 @@ public class TTRPGMakerDbContext : DbContext
     public DbSet<PlayerRole> PlayerRoles => Set<PlayerRole>();
     public DbSet<GroupInvite> GroupInvites => Set<GroupInvite>();
     public DbSet<GroupInviteCode> GroupInviteCodes => Set<GroupInviteCode>();
+    public DbSet<PlayerSelection> PlayerSelections => Set<PlayerSelection>();
+    public DbSet<PlayerSelectionRole> PlayerSelectionRoles => Set<PlayerSelectionRole>();
+    public DbSet<PlayerSelectionPlayer> PlayerSelectionPlayers => Set<PlayerSelectionPlayer>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

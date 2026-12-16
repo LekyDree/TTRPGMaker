@@ -77,7 +77,7 @@ public class AbilityInstancesController : ControllerBase
                 .AsNoTracking()
                 .Include(a => a.Attributes).ThenInclude(at => at.EnumOptions)
                 .AsSplitQuery()
-                .FirstOrDefaultAsync(a => a.Id == sourceId && a.OwnerId == userId);
+                .FirstOrDefaultAsync(a => a.Id == sourceId && a.OwnerId == userId && (a.PackageId == null || a.Package!.GroupId == null));
             if (source is null)
             {
                 return BadRequest("That ability doesn't exist.");

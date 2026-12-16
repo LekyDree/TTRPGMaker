@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Abilities;
 using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -22,24 +23,26 @@ namespace TTRPGMaker.Api.DefaultCharacters;
 public class DefaultCharacterCategoriesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ContentAccess _access;
 
-    public DefaultCharacterCategoriesController(TTRPGMakerDbContext db)
+    public DefaultCharacterCategoriesController(TTRPGMakerDbContext db, ContentAccess access)
     {
         _db = db;
+        _access = access;
     }
 
     /// <summary>The template's categories in order, each with its abilities.</summary>
     [HttpGet]
     public async Task<ActionResult<List<DefaultCharacterCategoryResponse>>> List(Guid defaultCharacterId)
     {
-        var response = await DefaultCharacterQueries.LoadResponse(_db, User.RequireUserId(), defaultCharacterId);
+        var response = await DefaultCharacterQueries.LoadResponse(_db, _access, User.RequireUserId(), defaultCharacterId);
         return response is null ? NotFound() : response.Categories;
     }
 
     [HttpGet("{categoryId:guid}")]
     public async Task<ActionResult<DefaultCharacterCategoryResponse>> Get(Guid defaultCharacterId, Guid categoryId)
     {
-        var response = await DefaultCharacterQueries.LoadResponse(_db, User.RequireUserId(), defaultCharacterId);
+        var response = await DefaultCharacterQueries.LoadResponse(_db, _access, User.RequireUserId(), defaultCharacterId);
         var category = response?.Categories.FirstOrDefault(c => c.Id == categoryId);
         return category is null ? NotFound() : category;
     }
@@ -53,9 +56,9 @@ public class DefaultCharacterCategoriesController : ControllerBase
             return BadRequest(error);
         }
 
-        if (!await DefaultCharacterQueries.IsOwned(_db, User.RequireUserId(), defaultCharacterId))
+        if (await _access.CheckDefaultCharacter(defaultCharacterId, User.RequireUserId(), Need.Modify) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
         if (await _db.DefaultCharacterCategories.AnyAsync(c => c.DefaultCharacterId == defaultCharacterId && c.Name == request.Name))
@@ -102,7 +105,12 @@ public class DefaultCharacterCategoriesController : ControllerBase
             return BadRequest(error);
         }
 
-        var category = await FindOwnedCategory(defaultCharacterId, categoryId);
+        if (await _access.CheckDefaultCharacter(defaultCharacterId, User.RequireUserId(), Need.Modify) is { } problem)
+        {
+            return problem;
+        }
+
+        var category = await FindCategory(defaultCharacterId, categoryId);
         if (category is null)
         {
             return NotFound();
@@ -140,9 +148,9 @@ public class DefaultCharacterCategoriesController : ControllerBase
     [HttpPut("order")]
     public async Task<ActionResult<List<DefaultCharacterCategoryResponse>>> Reorder(Guid defaultCharacterId, ReorderRequest request)
     {
-        if (!await DefaultCharacterQueries.IsOwned(_db, User.RequireUserId(), defaultCharacterId))
+        if (await _access.CheckDefaultCharacter(defaultCharacterId, User.RequireUserId(), Need.Modify) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
         var categories = await _db.DefaultCharacterCategories.Where(c => c.DefaultCharacterId == defaultCharacterId).ToListAsync();
@@ -169,7 +177,12 @@ public class DefaultCharacterCategoriesController : ControllerBase
     [HttpDelete("{categoryId:guid}")]
     public async Task<IActionResult> Delete(Guid defaultCharacterId, Guid categoryId)
     {
-        var category = await FindOwnedCategory(defaultCharacterId, categoryId);
+        if (await _access.CheckDefaultCharacter(defaultCharacterId, User.RequireUserId(), Need.Modify) is { } problem)
+        {
+            return problem;
+        }
+
+        var category = await FindCategory(defaultCharacterId, categoryId);
         if (category is null)
         {
             return NotFound();
@@ -198,14 +211,9 @@ public class DefaultCharacterCategoriesController : ControllerBase
         return NoContent();
     }
 
-    private Task<DefaultCharacterCategory?> FindOwnedCategory(Guid defaultCharacterId, Guid categoryId)
-    {
-        var userId = User.RequireUserId();
-        return _db.DefaultCharacterCategories.FirstOrDefaultAsync(c =>
-            c.Id == categoryId &&
-            c.DefaultCharacterId == defaultCharacterId &&
-            c.DefaultCharacter.Package.OwnerId == userId);
-    }
+    /// <summary>The category (tracked). Check access to the template first.</summary>
+    private Task<DefaultCharacterCategory?> FindCategory(Guid defaultCharacterId, Guid categoryId) =>
+        _db.DefaultCharacterCategories.FirstOrDefaultAsync(c => c.Id == categoryId && c.DefaultCharacterId == defaultCharacterId);
 
     private static ConflictResponse NameTaken(string name) =>
         new("NameConflict", $"This default character already has a category named '{name}'.");

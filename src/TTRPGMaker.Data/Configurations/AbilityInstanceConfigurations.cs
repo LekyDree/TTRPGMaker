@@ -32,17 +32,14 @@ public class AbilityInstanceConfiguration : IEntityTypeConfiguration<AbilityInst
             .IsRequired(false)
             .OnDelete(DeleteBehavior.Cascade);
 
-        // Soft reference to the definition this was copied from - but
-        // unlike most soft references in this schema, this one blocks
-        // deletion of the definition while it's still referenced (the
-        // owner has to remove the ability from every character first).
-        // This enforces "you can't delete an AbilityDefinition while you
-        // still have an instance of it on a character" at the database
-        // level.
+        // Soft reference to the definition this was copied from. Deleting a
+        // single ability that characters have is refused in code (409), but
+        // deleting a whole package is allowed and leaves its instances
+        // standalone, so the database sets this to null.
         builder.HasOne(a => a.Source)
             .WithMany()
             .HasForeignKey(a => a.SourceId)
-            .OnDelete(DeleteBehavior.Restrict);
+            .OnDelete(DeleteBehavior.SetNull); // a deleted package's abilities leave standalone instances behind
 
         // The community posting this ability came from, carried over from its definition.
         builder.HasOne(a => a.OriginPosting)

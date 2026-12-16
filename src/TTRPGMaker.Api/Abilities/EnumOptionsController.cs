@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -27,19 +28,21 @@ namespace TTRPGMaker.Api.Abilities;
 public class EnumOptionsController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ContentAccess _access;
 
-    public EnumOptionsController(TTRPGMakerDbContext db)
+    public EnumOptionsController(TTRPGMakerDbContext db, ContentAccess access)
     {
         _db = db;
+        _access = access;
     }
 
     [HttpGet]
     public async Task<ActionResult<List<EnumOptionResponse>>> List(Guid attributeId)
     {
-        var attribute = await GetOwnedAttributeOrNull(attributeId);
+        var attribute = await GetAttributeOrNull(attributeId, Need.View);
         if (attribute is null)
         {
-            return NotFound();
+            return _denied ?? NotFound();
         }
 
         var options = await _db.EnumOptions
@@ -54,10 +57,10 @@ public class EnumOptionsController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<EnumOptionResponse>> Create(Guid attributeId, CreateEnumOptionRequest request)
     {
-        var attribute = await GetOwnedAttributeOrNull(attributeId);
+        var attribute = await GetAttributeOrNull(attributeId, Need.Modify);
         if (attribute is null)
         {
-            return NotFound();
+            return _denied ?? NotFound();
         }
 
         if (attribute.Type != AttributeType.Enum)
@@ -123,10 +126,10 @@ public class EnumOptionsController : ControllerBase
     [HttpPut("{id:guid}")]
     public async Task<ActionResult<EnumOptionResponse>> Update(Guid attributeId, Guid id, UpdateEnumOptionRequest request)
     {
-        var attribute = await GetOwnedAttributeOrNull(attributeId);
+        var attribute = await GetAttributeOrNull(attributeId, Need.Modify);
         if (attribute is null)
         {
-            return NotFound();
+            return _denied ?? NotFound();
         }
 
         var option = await _db.EnumOptions.FirstOrDefaultAsync(o => o.Id == id && o.AttributeId == attributeId);
@@ -181,10 +184,10 @@ public class EnumOptionsController : ControllerBase
     [HttpPut("order")]
     public async Task<ActionResult<List<EnumOptionResponse>>> Reorder(Guid attributeId, ReorderRequest request)
     {
-        var attribute = await GetOwnedAttributeOrNull(attributeId);
+        var attribute = await GetAttributeOrNull(attributeId, Need.Modify);
         if (attribute is null)
         {
-            return NotFound();
+            return _denied ?? NotFound();
         }
 
         var options = await _db.EnumOptions.Where(o => o.AttributeId == attributeId).ToListAsync();
@@ -210,10 +213,10 @@ public class EnumOptionsController : ControllerBase
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid attributeId, Guid id)
     {
-        var attribute = await GetOwnedAttributeOrNull(attributeId);
+        var attribute = await GetAttributeOrNull(attributeId, Need.Modify);
         if (attribute is null)
         {
-            return NotFound();
+            return _denied ?? NotFound();
         }
 
         var option = await _db.EnumOptions.FirstOrDefaultAsync(o => o.Id == id && o.AttributeId == attributeId);
@@ -256,12 +259,27 @@ public class EnumOptionsController : ControllerBase
         return NoContent();
     }
 
-    private async Task<AttributeDefinition?> GetOwnedAttributeOrNull(Guid attributeId)
+    /// <summary>Why the last GetAttributeOrNull returned null when it was a 403.</summary>
+    private ActionResult? _denied;
+
+    /// <summary>The attribute (with its ability) if the user may do what's needed with its ability; otherwise null (see _denied).</summary>
+    private async Task<AttributeDefinition?> GetAttributeOrNull(Guid attributeId, Need need)
     {
-        var userId = User.RequireUserId();
+        var abilityId = await _db.AttributeDefinitions.Where(a => a.Id == attributeId).Select(a => (Guid?)a.AbilityId).FirstOrDefaultAsync();
+        if (abilityId is null)
+        {
+            return null;
+        }
+
+        var problem = await _access.CheckAbility(abilityId.Value, User.RequireUserId(), need);
+        if (problem is not null)
+        {
+            _denied = problem is NotFoundResult ? null : problem;
+            return null;
+        }
 
         return await _db.AttributeDefinitions
             .Include(a => a.Ability)
-            .FirstOrDefaultAsync(a => a.Id == attributeId && a.Ability.OwnerId == userId);
+            .FirstOrDefaultAsync(a => a.Id == attributeId);
     }
 }

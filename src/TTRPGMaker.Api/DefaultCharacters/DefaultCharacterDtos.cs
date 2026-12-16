@@ -19,7 +19,8 @@ public record DefaultCharacterSummary(
     string? Description,
     int DisplayOrder,
     int CategoryCount,
-    int AbilityCount);
+    int AbilityCount,
+    Guid? AddedById);
 
 /// <summary>
 /// A whole template: its categories in order (each with its abilities in
@@ -31,6 +32,7 @@ public record DefaultCharacterResponse(
     string Name,
     string? Description,
     int DisplayOrder,
+    Guid? AddedById,
     List<DefaultCharacterCategoryResponse> Categories,
     List<DefaultCharacterAbilityResponse> UncategorizedAbilities);
 

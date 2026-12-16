@@ -24,6 +24,13 @@ public class AbilityDefinitionConfiguration : IEntityTypeConfiguration<AbilityDe
             .HasForeignKey(a => a.OwnerId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        builder.HasOne(a => a.AddedBy)
+            .WithMany()
+            .HasForeignKey(a => a.AddedById)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.ToTable(t => t.HasCheckConstraint("CK_AbilityDefinitions_Owner", "\"OwnerId\" IS NOT NULL OR \"PackageId\" IS NOT NULL"));
+
         // Deleting a package deletes every ability inside it too (per
         // current product decision - this is a deliberate change from an
         // earlier design where abilities survived in the owner's personal

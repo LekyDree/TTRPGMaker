@@ -184,7 +184,6 @@ public class CharacterTests : ApiTest
 
         // ---- interactions with definitions and packages ----
         (await api.Delete($"/api/abilities/{fireball.Id}")).Expect(Conflict);
-        (await api.Delete($"/api/packages/{pkg.Id}")).Expect(Conflict);
         (await api.Delete($"/api/default-characters/{tpl.Id}")).Expect(NoContent);
         var sheet = (await api.Get(C)).Expect(OK);
         Assert.True(sheet.Body.IsNull("defaultCharacterId"));

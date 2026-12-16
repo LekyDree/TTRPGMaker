@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Abilities;
 using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
@@ -22,28 +23,38 @@ namespace TTRPGMaker.Api.DefaultCharacters;
 public class DefaultCharactersController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ContentAccess _access;
 
-    public DefaultCharactersController(TTRPGMakerDbContext db)
+    public DefaultCharactersController(TTRPGMakerDbContext db, ContentAccess access)
     {
         _db = db;
+        _access = access;
     }
 
     [HttpGet("api/packages/{packageId:guid}/default-characters")]
     public async Task<ActionResult<List<DefaultCharacterSummary>>> List(Guid packageId)
     {
-        var userId = User.RequireUserId();
-        if (!await _db.Packages.AnyAsync(p => p.Id == packageId && p.OwnerId == userId))
+        var access = await _access.Package(packageId, User.RequireUserId());
+        if (access is null)
         {
             return NotFound();
         }
 
-        return await _db.DefaultCharacters
+        var rows = await _db.DefaultCharacters
             .Where(d => d.PackageId == packageId)
             .OrderBy(d => d.DisplayOrder)
             .ThenBy(d => d.Id)
-            .Select(d => new DefaultCharacterSummary(
-                d.Id, d.PackageId, d.Name, d.Description, d.DisplayOrder, d.Categories.Count, d.Abilities.Count))
+            .Select(d => new
+            {
+                d.Id, d.PackageId, d.Name, d.Description, d.DisplayOrder, Categories = d.Categories.Count,
+                AbilityIds = d.Abilities.Select(e => e.AbilityId).ToList(), d.AddedById,
+            })
             .ToListAsync();
+        return rows
+            .Where(d => access.SeesDefaultCharacter(d.Id))
+            .Select(d => new DefaultCharacterSummary(d.Id, d.PackageId, d.Name, d.Description, d.DisplayOrder,
+                d.Categories, d.AbilityIds.Count(access.SeesAbility), d.AddedById))
+            .ToList();
     }
 
     [HttpPost("api/packages/{packageId:guid}/default-characters")]
@@ -56,9 +67,9 @@ public class DefaultCharactersController : ControllerBase
         }
 
         var userId = User.RequireUserId();
-        if (!await _db.Packages.AnyAsync(p => p.Id == packageId && p.OwnerId == userId))
+        if (await _access.CheckPackage(packageId, userId, Need.Add) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
         if (await _db.DefaultCharacters.AnyAsync(d => d.PackageId == packageId && d.Name == request.Name))
@@ -73,6 +84,7 @@ public class DefaultCharactersController : ControllerBase
         var defaultCharacter = new DefaultCharacter
         {
             PackageId = packageId,
+            AddedById = userId,
             Name = request.Name,
             Description = request.Description,
             DisplayOrder = lastPosition + 1,
@@ -94,26 +106,33 @@ public class DefaultCharactersController : ControllerBase
 
         var response = new DefaultCharacterResponse(
             defaultCharacter.Id, packageId, defaultCharacter.Name, defaultCharacter.Description,
-            defaultCharacter.DisplayOrder, new(), new());
+            defaultCharacter.DisplayOrder, userId, new(), new());
         return CreatedAtAction(nameof(Get), new { id = defaultCharacter.Id }, response);
     }
 
     /// <summary>
     /// Sets the order of the package's templates. The body is the complete list
     /// of the package's template ids in the desired order: { "ids": [...] }.
+    /// In a group, list the ones you can see; hidden ones keep their places.
     /// </summary>
     [HttpPut("api/packages/{packageId:guid}/default-characters/order")]
     public async Task<ActionResult<List<DefaultCharacterSummary>>> Reorder(Guid packageId, ReorderRequest request)
     {
-        var userId = User.RequireUserId();
-        if (!await _db.Packages.AnyAsync(p => p.Id == packageId && p.OwnerId == userId))
+        var access = await _access.Package(packageId, User.RequireUserId());
+        if (access is null)
         {
             return NotFound();
         }
 
+        if (!access.CanModifyAll)
+        {
+            return ContentAccess.NotAllowed();
+        }
+
         var items = await _db.DefaultCharacters.Where(d => d.PackageId == packageId).ToListAsync();
 
-        var error = OrderingHelper.TryReorder(items, request.Ids, d => d.Id, (d, position) => d.DisplayOrder = position);
+        var error = OrderingHelper.TryReorderVisible(items, d => access.SeesDefaultCharacter(d.Id), request.Ids,
+            d => d.Id, d => d.DisplayOrder, (d, position) => d.DisplayOrder = position);
         if (error is not null)
         {
             return BadRequest(error);
@@ -135,7 +154,7 @@ public class DefaultCharactersController : ControllerBase
     [HttpGet("api/default-characters/{id:guid}")]
     public async Task<ActionResult<DefaultCharacterResponse>> Get(Guid id)
     {
-        var response = await DefaultCharacterQueries.LoadResponse(_db, User.RequireUserId(), id);
+        var response = await DefaultCharacterQueries.LoadResponse(_db, _access, User.RequireUserId(), id);
         return response is null ? NotFound() : response;
     }
 
@@ -163,9 +182,12 @@ public class DefaultCharactersController : ControllerBase
             return BadRequest(parseError);
         }
 
-        var userId = User.RequireUserId();
-        var current = await _db.DefaultCharacters.AsNoTracking()
-            .FirstOrDefaultAsync(d => d.Id == id && d.Package.OwnerId == userId);
+        if (await _access.CheckDefaultCharacter(id, User.RequireUserId(), Need.Modify) is { } problem)
+        {
+            return problem;
+        }
+
+        var current = await _db.DefaultCharacters.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id);
         if (current is null)
         {
             return NotFound();
@@ -204,7 +226,12 @@ public class DefaultCharactersController : ControllerBase
     private async Task<ActionResult<DefaultCharacterResponse>> Apply(Guid id, string name, string? description)
     {
         var userId = User.RequireUserId();
-        var defaultCharacter = await DefaultCharacterQueries.FindOwned(_db, userId, id);
+        if (await _access.CheckDefaultCharacter(id, userId, Need.Modify) is { } problem)
+        {
+            return problem;
+        }
+
+        var defaultCharacter = await _db.DefaultCharacters.FirstOrDefaultAsync(d => d.Id == id);
         if (defaultCharacter is null)
         {
             return NotFound();
@@ -232,7 +259,7 @@ public class DefaultCharactersController : ControllerBase
             return Conflict(NameTaken(name));
         }
 
-        var response = await DefaultCharacterQueries.LoadResponse(_db, userId, id);
+        var response = await DefaultCharacterQueries.LoadResponse(_db, _access, userId, id);
         return response is null ? NotFound() : response;
     }
 
@@ -244,8 +271,12 @@ public class DefaultCharactersController : ControllerBase
     [HttpDelete("api/default-characters/{id:guid}")]
     public async Task<IActionResult> Delete(Guid id)
     {
-        var userId = User.RequireUserId();
-        var defaultCharacter = await DefaultCharacterQueries.FindOwned(_db, userId, id);
+        if (await _access.CheckDefaultCharacter(id, User.RequireUserId(), Need.Delete) is { } problem)
+        {
+            return problem;
+        }
+
+        var defaultCharacter = await _db.DefaultCharacters.FirstOrDefaultAsync(d => d.Id == id);
         if (defaultCharacter is null)
         {
             return NotFound();

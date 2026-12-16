@@ -90,3 +90,52 @@ public class GroupInviteCodeConfiguration : IEntityTypeConfiguration<GroupInvite
         builder.HasOne(c => c.CreatedBy).WithMany().HasForeignKey(c => c.CreatedById).OnDelete(DeleteBehavior.SetNull);
     }
 }
+
+public class PlayerSelectionConfiguration : IEntityTypeConfiguration<PlayerSelection>
+{
+    public void Configure(EntityTypeBuilder<PlayerSelection> builder)
+    {
+        builder.HasKey(s => s.Id);
+        builder.Property(s => s.Id).HasDefaultValueSql("gen_random_uuid()");
+        builder.Property(s => s.Kind).HasConversion<string>().HasMaxLength(40);
+        builder.Property(s => s.Mode).HasConversion<string>().HasMaxLength(20);
+
+        // One per rule per group, and one per kind per item.
+        builder.HasIndex(s => new { s.GroupId, s.Kind }).IsUnique()
+            .HasFilter("\"PackageId\" IS NULL AND \"AbilityId\" IS NULL AND \"DefaultCharacterId\" IS NULL")
+            .HasDatabaseName("IX_PlayerSelections_GroupId_Kind_Rule");
+        builder.HasIndex(s => new { s.PackageId, s.Kind }).IsUnique().HasFilter("\"PackageId\" IS NOT NULL");
+        builder.HasIndex(s => new { s.AbilityId, s.Kind }).IsUnique().HasFilter("\"AbilityId\" IS NOT NULL");
+        builder.HasIndex(s => new { s.DefaultCharacterId, s.Kind }).IsUnique().HasFilter("\"DefaultCharacterId\" IS NOT NULL");
+
+        builder.HasOne(s => s.Group).WithMany().HasForeignKey(s => s.GroupId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(s => s.Package).WithMany().HasForeignKey(s => s.PackageId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(s => s.Ability).WithMany().HasForeignKey(s => s.AbilityId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(s => s.DefaultCharacter).WithMany().HasForeignKey(s => s.DefaultCharacterId).OnDelete(DeleteBehavior.Cascade);
+
+        builder.ToTable(t => t.HasCheckConstraint("CK_PlayerSelections_Subject",
+            "(CASE WHEN \"PackageId\" IS NULL THEN 0 ELSE 1 END + CASE WHEN \"AbilityId\" IS NULL THEN 0 ELSE 1 END + CASE WHEN \"DefaultCharacterId\" IS NULL THEN 0 ELSE 1 END) <= 1"));
+    }
+}
+
+public class PlayerSelectionRoleConfiguration : IEntityTypeConfiguration<PlayerSelectionRole>
+{
+    public void Configure(EntityTypeBuilder<PlayerSelectionRole> builder)
+    {
+        builder.HasKey(r => new { r.SelectionId, r.PlayerRoleId });
+        builder.HasIndex(r => r.PlayerRoleId);
+        builder.HasOne(r => r.Selection).WithMany(s => s.Roles).HasForeignKey(r => r.SelectionId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(r => r.PlayerRole).WithMany().HasForeignKey(r => r.PlayerRoleId).OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class PlayerSelectionPlayerConfiguration : IEntityTypeConfiguration<PlayerSelectionPlayer>
+{
+    public void Configure(EntityTypeBuilder<PlayerSelectionPlayer> builder)
+    {
+        builder.HasKey(p => new { p.SelectionId, p.UserId });
+        builder.HasIndex(p => p.UserId);
+        builder.HasOne(p => p.Selection).WithMany(s => s.Players).HasForeignKey(p => p.SelectionId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(p => p.User).WithMany().HasForeignKey(p => p.UserId).OnDelete(DeleteBehavior.Cascade);
+    }
+}

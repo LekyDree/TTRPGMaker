@@ -9,8 +9,20 @@ public class Package : IHasUpdatedAt
 {
     public Guid Id { get; set; }
 
-    public Guid OwnerId { get; set; }
-    public User Owner { get; set; } = null!;
+    /// <summary>
+    /// Who added it. Null only for a group package whose owner deleted their
+    /// account while the group had no owner to receive it (CK_Packages_Owner).
+    /// </summary>
+    public Guid? OwnerId { get; set; }
+    public User? Owner { get; set; }
+
+    /// <summary>
+    /// The group it belongs to, or null for a personal package. Group packages
+    /// are shared with the group's members, subject to its rules and
+    /// visibility settings. Deleted with the group.
+    /// </summary>
+    public Guid? GroupId { get; set; }
+    public Group? Group { get; set; }
 
     public required string Name { get; set; }
 

@@ -86,6 +86,10 @@ public static class GroupAccess
             .ExecuteUpdateAsync(s => s
                 .SetProperty(i => i.Status, GroupInviteStatus.Canceled)
                 .SetProperty(i => i.RespondedAt, now));
+
+        // Player Selection settings that list players one by one: a newcomer gets
+        // the "new players" side; someone rejoining keeps their old place.
+        await Selections.AddPlayer(db, group.Id, userId);
         return true;
     }
 

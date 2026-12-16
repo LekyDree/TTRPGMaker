@@ -16,8 +16,16 @@ public class AbilityDefinition : IHasUpdatedAt
 {
     public Guid Id { get; set; }
 
-    public Guid OwnerId { get; set; }
-    public User Owner { get; set; } = null!;
+    /// <summary>
+    /// The owner: the library's owner, or the package's owner (kept in step
+    /// with it). Null only in an ownerless group package (CK_AbilityDefinitions_Owner).
+    /// </summary>
+    public Guid? OwnerId { get; set; }
+    public User? Owner { get; set; }
+
+    /// <summary>Who created it. In a group, players can always edit and delete abilities they added.</summary>
+    public Guid? AddedById { get; set; }
+    public User? AddedBy { get; set; }
 
     /// <summary>The package this ability belongs to, if any.</summary>
     public Guid? PackageId { get; set; }

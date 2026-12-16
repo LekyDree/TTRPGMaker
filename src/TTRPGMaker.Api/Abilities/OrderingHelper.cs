@@ -45,6 +45,40 @@ public static class OrderingHelper
         return null;
     }
 
+    /// <summary>
+    /// Reorders a list some of whose items the user can't see (hidden group
+    /// content): <paramref name="requestedIds"/> lists every visible item
+    /// once, and the hidden ones keep their places while the visible ones
+    /// fill the other places in the requested order. With nothing hidden this
+    /// is <see cref="TryReorder"/>.
+    /// </summary>
+    public static string? TryReorderVisible<T>(
+        IReadOnlyList<T> items,
+        Func<T, bool> isVisible,
+        IReadOnlyList<Guid>? requestedIds,
+        Func<T, Guid> getId,
+        Func<T, int> getPosition,
+        Action<T, int> setPosition)
+    {
+        var ordered = items.OrderBy(getPosition).ThenBy(getId).ToList();
+        var visible = ordered.Where(isVisible).ToList();
+        var error = TryReorder(visible, requestedIds, getId, (_, _) => { });
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var byId = visible.ToDictionary(getId);
+        var queue = new Queue<T>(requestedIds!.Select(id => byId[id]));
+        var position = 1;
+        foreach (var item in ordered)
+        {
+            setPosition(isVisible(item) ? queue.Dequeue() : item, position++);
+        }
+
+        return null;
+    }
+
     /// <summary>Assigns positions 1..n to items already in their desired order (used after a delete to close the gap).</summary>
     public static void Renumber<T>(IEnumerable<T> orderedItems, Action<T, int> setPosition)
     {

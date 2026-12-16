@@ -5,43 +5,52 @@ using Microsoft.EntityFrameworkCore;
 using TTRPGMaker.Api.Abilities;
 using TTRPGMaker.Api.Auth;
 using TTRPGMaker.Api.Common;
+using TTRPGMaker.Api.Groups;
 using TTRPGMaker.Data;
 using TTRPGMaker.Domain;
 
 namespace TTRPGMaker.Api.Packages;
 
-/// <summary>The current user's own packages. Package names are unique per user.</summary>
+/// <summary>
+/// Packages. The list and creation here are for your personal packages (names
+/// unique per user); group packages are listed and created under
+/// /api/groups/{id}/packages. Get, update and delete work for both, with
+/// group packages following the group's rules (see ContentAccess): only GMs
+/// rename them.
+/// </summary>
 [ApiController]
 [Route("api/packages")]
 [Authorize]
 public class PackagesController : ControllerBase
 {
     private readonly TTRPGMakerDbContext _db;
+    private readonly ContentAccess _access;
 
-    public PackagesController(TTRPGMakerDbContext db)
+    public PackagesController(TTRPGMakerDbContext db, ContentAccess access)
     {
         _db = db;
+        _access = access;
     }
 
-    /// <summary>Turns a query of packages into responses with counts. Do any ordering BEFORE calling this: EF can't translate OrderBy on the constructed response.</summary>
+    /// <summary>Turns a query of personal packages into responses with counts. Do any ordering BEFORE calling this: EF can't translate OrderBy on the constructed response.</summary>
     private static IQueryable<PackageResponse> ToResponses(IQueryable<Package> packages) =>
         packages.Select(p => new PackageResponse(
             p.Id, p.Name, p.Description, p.CreatedAt, p.UpdatedAt,
-            p.AbilityDefinitions.Count, p.DefaultCharacters.Count));
+            p.AbilityDefinitions.Count, p.DefaultCharacters.Count, null, null, null));
 
+    /// <summary>Your personal packages, by name (group packages are under /api/groups/{id}/packages).</summary>
     [HttpGet]
     public async Task<ActionResult<List<PackageResponse>>> List()
     {
         var userId = User.RequireUserId();
-        return await ToResponses(_db.Packages.Where(p => p.OwnerId == userId).OrderBy(p => p.Name)).ToListAsync();
+        return await ToResponses(_db.Packages.Where(p => p.OwnerId == userId && p.GroupId == null).OrderBy(p => p.Name)).ToListAsync();
     }
 
     [HttpGet("{id}")]
     public async Task<ActionResult<PackageResponse>> Get(Guid id)
     {
-        var userId = User.RequireUserId();
-        var package = await ToResponses(_db.Packages.Where(p => p.OwnerId == userId && p.Id == id)).FirstOrDefaultAsync();
-        return package is null ? NotFound() : package;
+        var access = await _access.Package(id, User.RequireUserId());
+        return access is null ? NotFound() : await PackageQueries.Response(_db, access);
     }
 
     [HttpPost]
@@ -55,7 +64,7 @@ public class PackagesController : ControllerBase
 
         var userId = User.RequireUserId();
 
-        if (await _db.Packages.AnyAsync(p => p.OwnerId == userId && p.Name == request.Name))
+        if (await _db.Packages.AnyAsync(p => p.OwnerId == userId && p.GroupId == null && p.Name == request.Name))
         {
             return Conflict(NameTaken(request.Name));
         }
@@ -72,7 +81,8 @@ public class PackagesController : ControllerBase
             return Conflict(NameTaken(request.Name));
         }
 
-        return CreatedAtAction(nameof(Get), new { id = package.Id }, PackageResponse.From(package, 0, 0));
+        return CreatedAtAction(nameof(Get), new { id = package.Id },
+            new PackageResponse(package.Id, package.Name, package.Description, package.CreatedAt, package.UpdatedAt, 0, 0, null, null, null));
     }
 
     /// <summary>Full replace: every field must be sent. To change only some fields, use PATCH.</summary>
@@ -100,12 +110,12 @@ public class PackagesController : ControllerBase
         }
 
         var userId = User.RequireUserId();
-        var package = await _db.Packages.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id && p.OwnerId == userId);
-        if (package is null)
+        if (await _access.CheckPackage(id, userId, Need.Rename) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
+        var package = await _db.Packages.AsNoTracking().FirstAsync(p => p.Id == id);
         var name = package.Name;
         var description = package.Description;
 
@@ -139,17 +149,21 @@ public class PackagesController : ControllerBase
     private async Task<ActionResult<PackageResponse>> Apply(Guid id, string name, string? description)
     {
         var userId = User.RequireUserId();
+        if (await _access.CheckPackage(id, userId, Need.Rename) is { } problem)
+        {
+            return problem;
+        }
 
-        var package = await _db.Packages.FirstOrDefaultAsync(p => p.Id == id && p.OwnerId == userId);
+        var package = await _db.Packages.FirstOrDefaultAsync(p => p.Id == id);
         if (package is null)
         {
             return NotFound();
         }
 
-        if (name != package.Name &&
-            await _db.Packages.AnyAsync(p => p.OwnerId == userId && p.Name == name && p.Id != id))
+        if (name != package.Name && await _db.Packages.AnyAsync(p => p.Id != id && p.Name == name &&
+                (package.GroupId == null ? p.GroupId == null && p.OwnerId == package.OwnerId : p.GroupId == package.GroupId)))
         {
-            return Conflict(NameTaken(name));
+            return Conflict(NameTaken(name, package.GroupId is not null));
         }
 
         package.Name = name;
@@ -165,64 +179,33 @@ public class PackagesController : ControllerBase
         }
         catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
-            return Conflict(NameTaken(name));
+            return Conflict(NameTaken(name, package.GroupId is not null));
         }
 
-        var result = await ToResponses(_db.Packages.Where(p => p.OwnerId == userId && p.Id == id)).FirstOrDefaultAsync();
-        return result is null ? NotFound() : result;
+        return await Get(id);
     }
 
     /// <summary>
-    /// Deletes the package, its abilities and its default characters. Refused
-    /// while a character was made from the package, or while any character
-    /// holds a copy of one of its abilities.
+    /// Deletes the package, its abilities and its default characters.
+    /// Characters made from it keep everything: they just lose the link to the
+    /// package, and their copies of its abilities become standalone. In a
+    /// group: a package owned by an active GM only that GM can delete; any
+    /// other, any GM or its owner (unless the rules treat them like anyone else).
     /// </summary>
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(Guid id)
     {
-        var userId = User.RequireUserId();
-
-        var package = await _db.Packages.FirstOrDefaultAsync(p => p.Id == id && p.OwnerId == userId);
-        if (package is null)
+        if (await _access.CheckPackage(id, User.RequireUserId(), Need.DeletePackage) is { } problem)
         {
-            return NotFound();
+            return problem;
         }
 
-        if (await _db.Characters.AnyAsync(c => c.PackageId == id))
-        {
-            return Conflict(new ConflictResponse("PackageInUse",
-                "This package can't be deleted while characters use it. Delete those characters first."));
-        }
-
-        var abilityInUse = await _db.AbilityInstances.AnyAsync(i =>
-            _db.AbilityDefinitions.Any(a => a.Id == i.SourceId && a.PackageId == id));
-        if (abilityInUse)
-        {
-            return Conflict(new ConflictResponse("AbilityInUse",
-                "An ability in this package is used by a character. Remove it from that character first."));
-        }
-
-        _db.Packages.Remove(package);
-
-        try
-        {
-            await _db.SaveChangesAsync();
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            // Already deleted - the goal is met.
-        }
-        catch (DbUpdateException ex) when (ex.IsForeignKeyViolation())
-        {
-            return Conflict(new ConflictResponse("PackageInUse",
-                "This package is now in use by a character, so it can't be deleted."));
-        }
-
+        await _db.Packages.Where(p => p.Id == id).ExecuteDeleteAsync();
         return NoContent();
     }
 
-    private static ConflictResponse NameTaken(string name) =>
-        new("NameConflict", $"You already have a package named '{name}'.");
+    private static ConflictResponse NameTaken(string name, bool inGroup = false) =>
+        new("NameConflict", inGroup ? $"This group already has a package named '{name}'." : $"You already have a package named '{name}'.");
 
     private string? ValidateName(string name, string? description)
     {

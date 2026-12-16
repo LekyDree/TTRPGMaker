@@ -37,6 +37,7 @@ builder.Services.AddHostedService<TTRPGMaker.Api.Community.NotificationSweeper>(
 
 // Reports, removals, appeals and suspensions.
 builder.Services.AddScoped<TTRPGMaker.Api.Moderation.ModerationService>();
+builder.Services.AddScoped<TTRPGMaker.Api.Groups.ContentAccess>();
 
 // JWT bearer auth for the access token. The signing key here comes from
 // appsettings.Development.json for local dev (already gitignored, same
